@@ -1,0 +1,76 @@
+{% set card = item.card or {} %}
+<article class="card">
+  <div class="card-head">
+    <div>
+      <h2>{{ card.username or item.username or 'Unknown user' }}</h2>
+      <p class="muted small">Discord ID <span class="mono">{{ card.discord_id or item.discord_id }}</span>
+        {% if card.display_name %} · {{ card.display_name }}{% endif %}</p>
+    </div>
+    <div class="center">
+      <span class="badge {{ item.status }}">{{ item.status }}</span>
+      {% if item.verdict %}<span class="badge {{ item.verdict }}">{{ item.verdict }}</span>{% endif %}
+    </div>
+  </div>
+
+  <div class="grid two">
+    <div>
+      <div class="score">{{ card.clean_pct if card.clean_pct is defined else item.clean_pct }}<small>% clean</small></div>
+      <progress max="100" value="{{ card.clean_pct if card.clean_pct is defined else item.clean_pct }}"></progress>
+      <p class="muted small">{{ card.points if card.points is defined else item.points }} risk points · checked {{ (card.checked_at or item.created_at)|dt }}</p>
+      {% if item.review_reason %}<p class="small"><strong>Reason:</strong> {{ item.review_reason }}</p>{% endif %}
+    </div>
+    <dl class="kv">
+      <dt>Account age</dt><dd>{{ '%.1f'|format(card.account_age_days or 0) }} days{% if card.account_created_at %} (created {{ card.account_created_at[:10] }}){% endif %}</dd>
+      <dt>Avatar</dt><dd>{{ card.avatar_status or 'unknown' }}</dd>
+      <dt>Join method</dt><dd>{{ card.join_method or item.join_method or 'unknown' }}{% if card.invite_code or item.invite_code %} · invite <span class="mono">{{ card.invite_code or item.invite_code }}</span>{% endif %}</dd>
+      <dt>IP location</dt><dd>{{ card.ip_country or 'unknown' }}{% if card.ip_city %}, {{ card.ip_city }}{% endif %}</dd>
+      <dt>Network</dt><dd>{{ card.ip_asn or card.ip_organization or 'unknown' }}{% if card.ip_organization and card.ip_asn %} · {{ card.ip_organization }}{% endif %}</dd>
+      <dt>IP flags</dt>
+      <dd>
+        {% if card.ip_flags %}
+          {% for flag in card.ip_flags %}<span class="badge flag">{{ flag }}</span> {% endfor %}
+        {% else %}none{% endif %}
+      </dd>
+    </dl>
+  </div>
+
+  <hr>
+
+  <h3>Signals that fired</h3>
+  {% if card.signals %}
+    <ul class="signal-list">
+      {% for s in card.signals %}
+        <li>
+          <span>{{ s.label }}{% if s.detail %} <span class="muted small">— {{ s.detail }}</span>{% endif %}</span>
+          <span class="points">+{{ s.points }}</span>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="muted">No signals fired.</p>
+  {% endif %}
+
+  <h3>Linked accounts</h3>
+  {% if card.linked_accounts %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Account</th><th>Discord ID</th><th>Link</th><th>Status</th></tr></thead>
+        <tbody>
+          {% for link in card.linked_accounts %}
+            <tr>
+              <td>{{ link.name }}</td>
+              <td class="mono">{{ link.discord_id }}</td>
+              <td>{{ link.relation }}</td>
+              <td>{% if link.status == 'banned' %}<span class="badge banned">banned</span>{% elif link.status == 'verified' %}<span class="badge approved">verified</span>{% else %}<span class="badge review">{{ link.status }}</span>{% endif %}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="muted">No shared hashes with other members.</p>
+  {% endif %}
+
+  {% if item.decision_note %}<p class="small muted">Moderator note: {{ item.decision_note }}</p>{% endif %}
+  {% if item.decided_at %}<p class="small muted">Decided {{ item.decided_at|dt }}{% if item.decided_by %} by {{ item.decided_by }}{% endif %}</p>{% endif %}
+</article>

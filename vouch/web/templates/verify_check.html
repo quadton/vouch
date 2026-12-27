@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Checking your account · Vouch{% endblock %}
+{% block content %}
+<section class="card narrow center" id="verify-root"
+         data-csrf="{{ csrf_token }}"
+         data-guild="{{ guild_name }}"
+         data-guild-id="{{ guild_id }}"
+         data-api="/api/verify/check">
+  <p class="eyebrow">Verification · {{ guild_name }}</p>
+  <div id="verify-loading">
+    <div class="spinner" aria-hidden="true"></div>
+    <h1>Running checks…</h1>
+    <p class="muted">This takes a few seconds. Do not close this tab.</p>
+  </div>
+  <div id="verify-result" hidden></div>
+  <noscript>
+    <h1>JavaScript is required</h1>
+    <p>Turn on JavaScript to finish verification. Vouch needs it to build the device fingerprint.</p>
+  </noscript>
+</section>
+{% endblock %}
+{% block scripts %}
+<script src="/static/verify.js" defer></script>
+{% endblock %}

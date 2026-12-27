@@ -1,0 +1,9 @@
+<nav class="tabs" aria-label="Server dashboard">
+  <a href="/dashboard/guild/{{ guild.id }}" class="{{ 'active' if active == 'overview' }}">Overview</a>
+  <a href="/dashboard/guild/{{ guild.id }}/queue" class="{{ 'active' if active == 'queue' }}">Review queue</a>
+  <a href="/dashboard/guild/{{ guild.id }}/flags" class="{{ 'active' if active == 'flags' }}">Flagged</a>
+  <a href="/dashboard/guild/{{ guild.id }}/appeals" class="{{ 'active' if active == 'appeals' }}">Appeals</a>
+  <a href="/dashboard/guild/{{ guild.id }}/banned" class="{{ 'active' if active == 'banned' }}">Banned list</a>
+  <a href="/dashboard/guild/{{ guild.id }}/settings" class="{{ 'active' if active == 'settings' }}">Settings</a>
+  <a href="/dashboard/guild/{{ guild.id }}/audit" class="{{ 'active' if active == 'audit' }}">Audit log</a>
+</nav>

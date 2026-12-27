@@ -1,0 +1,1049 @@
+"""PostgreSQL repository (asyncpg, plain SQL).
+
+All timestamps are timezone-aware UTC datetimes. Only hashes and coarse data
+are ever passed to this layer by the verification code.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import uuid
+from typing import Any, Iterable
+
+import asyncpg
+
+from .models import (
+    HASH_KIND_FINGERPRINT,
+    HASH_KIND_IP,
+    HASH_KIND_SUBNET,
+    HASH_STATUS_BANNED,
+    HASH_STATUS_VERIFIED,
+    STATUS_APPROVED,
+    STATUS_BANNED,
+    STATUS_BLOCKED,
+    STATUS_EXPIRED,
+    STATUS_RETRY,
+    STATUS_REVIEW,
+)
+
+UTC = dt.timezone.utc
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(UTC)
+
+
+def _as_uuid(value: Any) -> uuid.UUID:
+    return value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))
+
+
+async def _init_connection(conn: asyncpg.Connection) -> None:
+    await conn.set_type_codec(
+        "jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog"
+    )
+    await conn.set_type_codec(
+        "json", encoder=json.dumps, decoder=json.loads, schema="pg_catalog"
+    )
+
+
+class Repository:
+    """Database access. Methods are intentionally small and explicit."""
+
+    def __init__(self, pool: asyncpg.Pool) -> None:
+        self.pool = pool
+
+    # ------------------------------------------------------------------ setup
+    @classmethod
+    async def connect(cls, database_url: str) -> "Repository":
+        if not database_url:
+            raise RuntimeError("DATABASE_URL is not configured")
+        pool = await asyncpg.create_pool(
+            dsn=database_url,
+            min_size=1,
+            max_size=10,
+            init=_init_connection,
+            command_timeout=20,
+        )
+        return cls(pool)
+
+    async def close(self) -> None:
+        await self.pool.close()
+
+    async def run_migrations(self) -> list[str]:
+        """Apply plain SQL files from ./migrations in name order (idempotent)."""
+        from pathlib import Path
+
+        applied: list[str] = []
+        migrations_dir = Path(__file__).resolve().parent.parent / "migrations"
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """
+                create table if not exists schema_migrations (
+                    name text primary key,
+                    applied_at timestamptz not null default now()
+                )
+                """
+            )
+            for path in sorted(migrations_dir.glob("*.sql")):
+                exists = await conn.fetchval(
+                    "select 1 from schema_migrations where name = $1", path.name
+                )
+                if exists:
+                    continue
+                sql = path.read_text(encoding="utf-8")
+                async with conn.transaction():
+                    await conn.execute(sql)
+                    await conn.execute(
+                        "insert into schema_migrations (name) values ($1)", path.name
+                    )
+                applied.append(path.name)
+        return applied
+
+    # ------------------------------------------------------------------ guilds
+    async def ensure_guild(self, guild_id: int, name: str = "", defaults: dict[str, Any] | None = None) -> dict[str, Any]:
+        defaults = defaults or {}
+        row = await self.pool.fetchrow(
+            """
+            insert into guilds (id, name, hash_retention_days, review_retention_days)
+            values ($1, $2, $3, $4)
+            on conflict (id) do update set name = case when excluded.name <> '' then excluded.name else guilds.name end
+            returning *
+            """,
+            guild_id,
+            name,
+            int(defaults.get("hash_retention_days", 90)),
+            int(defaults.get("review_retention_days", 30)),
+        )
+        return dict(row)
+
+    async def get_guild(self, guild_id: int) -> dict[str, Any] | None:
+        row = await self.pool.fetchrow("select * from guilds where id = $1", guild_id)
+        return dict(row) if row else None
+
+    async def list_guilds(self) -> list[dict[str, Any]]:
+        rows = await self.pool.fetch("select * from guilds order by name, id")
+        return [dict(r) for r in rows]
+
+    async def update_guild(self, guild_id: int, fields: dict[str, Any]) -> dict[str, Any] | None:
+        allowed = {
+            "name",
+            "verified_role_id",
+            "verification_channel_id",
+            "log_channel_id",
+            "review_threshold",
+            "block_threshold",
+            "weights",
+            "hash_retention_days",
+            "review_retention_days",
+        }
+        sets: list[str] = []
+        args: list[Any] = []
+        for i, (key, value) in enumerate(fields.items(), start=1):
+            if key not in allowed:
+                continue
+            if key == "weights":
+                value = dict(value or {})
+            args.append(value)
+            sets.append(f"{key} = ${i}")
+        if not sets:
+            return await self.get_guild(guild_id)
+        args.append(guild_id)
+        sql = f"update guilds set {', '.join(sets)}, updated_at = now() where id = ${len(args)} returning *"
+        row = await self.pool.fetchrow(sql, *args)
+        return dict(row) if row else None
+
+    # ------------------------------------------------------------------ tokens
+    async def create_token(
+        self,
+        token_hash: str,
+        guild_id: int,
+        discord_id: int,
+        invite_code: str | None,
+        join_method: str,
+        expires_at: dt.datetime,
+    ) -> None:
+        await self.pool.execute(
+            """
+            insert into verification_tokens (token_hash, guild_id, discord_id, invite_code, join_method, expires_at)
+            values ($1, $2, $3, $4, $5, $6)
+            """,
+            token_hash,
+            guild_id,
+            discord_id,
+            invite_code,
+            join_method,
+            expires_at,
+        )
+
+    async def get_token(self, token_hash: str) -> dict[str, Any] | None:
+        row = await self.pool.fetchrow(
+            "select * from verification_tokens where token_hash = $1", token_hash
+        )
+        return dict(row) if row else None
+
+    async def consume_token(self, token_hash: str, now: dt.datetime) -> bool:
+        """Atomically mark a token used. Returns True only for the first caller."""
+        result = await self.pool.execute(
+            """
+            update verification_tokens set used_at = $2
+            where token_hash = $1 and used_at is null and expires_at > $2
+            """,
+            token_hash,
+            now,
+        )
+        return result.endswith(" 1")
+
+    # ------------------------------------------------------------ verifications
+    async def create_verification(
+        self,
+        guild_id: int,
+        discord_id: int,
+        username: str,
+        display_name: str,
+        invite_code: str | None,
+        join_method: str,
+        token_hash: str | None,
+        review_retention_days: int,
+    ) -> dict[str, Any]:
+        now = _now()
+        row = await self.pool.fetchrow(
+            """
+            insert into verifications
+                (guild_id, discord_id, username, display_name, invite_code, join_method,
+                 token_hash, coarse_expires_at, expires_at, created_at, updated_at)
+            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
+            returning *
+            """,
+            guild_id,
+            discord_id,
+            username,
+            display_name,
+            invite_code,
+            join_method,
+            token_hash,
+            now + dt.timedelta(days=review_retention_days),
+            now + dt.timedelta(days=review_retention_days),
+            now,
+        )
+        return dict(row)
+
+    async def get_verification(self, verification_id: Any) -> dict[str, Any] | None:
+        row = await self.pool.fetchrow(
+            "select * from verifications where id = $1", _as_uuid(verification_id)
+        )
+        return dict(row) if row else None
+
+    async def update_verification(self, verification_id: Any, fields: dict[str, Any]) -> dict[str, Any] | None:
+        allowed = {
+            "username",
+            "display_name",
+            "status",
+            "verdict",
+            "points",
+            "clean_pct",
+            "card",
+            "invite_code",
+            "join_method",
+            "ip_hash",
+            "subnet_hash",
+            "fingerprint_hash",
+            "review_reason",
+            "attempts",
+            "decided_at",
+            "decided_by",
+            "decision_note",
+            "role_applied_at",
+            "ban_applied_at",
+            "log_posted_at",
+            "coarse_expires_at",
+            "expires_at",
+        }
+        sets: list[str] = []
+        args: list[Any] = []
+        for key, value in fields.items():
+            if key not in allowed:
+                continue
+            if key == "card":
+                value = dict(value) if value is not None else None
+            args.append(value)
+            sets.append(f"{key} = ${len(args)}")
+        if not sets:
+            return await self.get_verification(verification_id)
+        args.append(_as_uuid(verification_id))
+        sql = f"update verifications set {', '.join(sets)}, updated_at = now() where id = ${len(args)} returning *"
+        row = await self.pool.fetchrow(sql, *args)
+        return dict(row) if row else None
+
+    async def list_verifications(
+        self, guild_id: int, statuses: Iterable[str], limit: int = 50
+    ) -> list[dict[str, Any]]:
+        statuses = list(statuses)
+        rows = await self.pool.fetch(
+            """
+            select * from verifications
+            where guild_id = $1 and status = any($2::text[])
+            order by created_at desc
+            limit $3
+            """,
+            guild_id,
+            statuses,
+            limit,
+        )
+        return [dict(r) for r in rows]
+
+    async def list_verifications_by_discord(self, discord_id: int, limit: int = 20) -> list[dict[str, Any]]:
+        rows = await self.pool.fetch(
+            "select * from verifications where discord_id = $1 order by created_at desc limit $2",
+            discord_id,
+            limit,
+        )
+        return [dict(r) for r in rows]
+
+    async def count_by_status(self, guild_id: int) -> dict[str, int]:
+        rows = await self.pool.fetch(
+            "select status, count(*) as n from verifications where guild_id = $1 group by status",
+            guild_id,
+        )
+        return {r["status"]: int(r["n"]) for r in rows}
+
+    async def status_counts(self, guild_id: int) -> dict[str, int]:
+        return await self.count_by_status(guild_id)
+
+    # ------------------------------------------------------------------ hashes
+    async def find_hash_matches(self, guild_id: int, kind: str, hash_value: str) -> list[dict[str, Any]]:
+        rows = await self.pool.fetch(
+            """
+            select discord_id, discord_name, status, verification_id, created_at
+            from identity_hashes
+            where guild_id = $1 and kind = $2 and hash = $3 and expires_at > now()
+            order by created_at desc
+            """,
+            guild_id,
+            kind,
+            hash_value,
+        )
+        return [dict(r) for r in rows]
+
+    async def upsert_hashes(
+        self,
+        guild_id: int,
+        discord_id: int,
+        discord_name: str,
+        verification_id: Any,
+        hashes: dict[str, str],
+        status: str,
+        expires_at: dt.datetime,
+    ) -> None:
+        vid = _as_uuid(verification_id)
+        async with self.pool.acquire() as conn:
+            for kind in (HASH_KIND_IP, HASH_KIND_SUBNET, HASH_KIND_FINGERPRINT):
+                value = hashes.get(kind)
+                if not value:
+                    continue
+                await conn.execute(
+                    """
+                    insert into identity_hashes
+                        (guild_id, discord_id, discord_name, kind, hash, status, verification_id, expires_at)
+                    values ($1, $2, $3, $4, $5, $6, $7, $8)
+                    on conflict (guild_id, kind, hash, discord_id) do update
+                    set status = excluded.status,
+                        discord_name = excluded.discord_name,
+                        verification_id = excluded.verification_id,
+                        expires_at = greatest(identity_hashes.expires_at, excluded.expires_at)
+                    """,
+                    guild_id,
+                    discord_id,
+                    discord_name,
+                    kind,
+                    value,
+                    status,
+                    vid,
+                    expires_at,
+                )
+
+    async def set_discord_hashes_status(
+        self, guild_id: int, discord_id: int, status: str, expires_at: dt.datetime | None = None
+    ) -> None:
+        if expires_at is not None:
+            await self.pool.execute(
+                "update identity_hashes set status = $3, expires_at = $4 where guild_id = $1 and discord_id = $2",
+                guild_id,
+                discord_id,
+                status,
+                expires_at,
+            )
+        else:
+            await self.pool.execute(
+                "update identity_hashes set status = $3 where guild_id = $1 and discord_id = $2",
+                guild_id,
+                discord_id,
+                status,
+            )
+
+    async def recent_ip_accounts(self, guild_id: int, ip_hash: str, since: dt.datetime) -> int:
+        val = await self.pool.fetchval(
+            """
+            select count(distinct discord_id) from identity_hashes
+            where guild_id = $1 and kind = 'ip' and hash = $2 and created_at >= $3 and expires_at > now()
+            """,
+            guild_id,
+            ip_hash,
+            since,
+        )
+        return int(val or 0)
+
+    async def recent_join_count(self, guild_id: int, invite_code: str, since: dt.datetime) -> int:
+        val = await self.pool.fetchval(
+            """
+            select count(distinct discord_id) from verification_tokens
+            where guild_id = $1 and invite_code = $2 and created_at >= $3
+            """,
+            guild_id,
+            invite_code,
+            since,
+        )
+        return int(val or 0)
+
+    async def linked_accounts_for_hashes(
+        self, guild_id: int, discord_id: int, hashes: dict[str, str]
+    ) -> list[dict[str, Any]]:
+        """Other guild members who share an IP, subnet or fingerprint hash."""
+        ip_h = hashes.get(HASH_KIND_IP)
+        fp_h = hashes.get(HASH_KIND_FINGERPRINT)
+        sub_h = hashes.get(HASH_KIND_SUBNET)
+        rows = await self.pool.fetch(
+            """
+            select discord_id,
+                   max(discord_name) as discord_name,
+                   array_agg(distinct kind) as kinds,
+                   max(status) as status
+            from identity_hashes
+            where guild_id = $1 and discord_id <> $2 and expires_at > now()
+              and (
+                    (kind = 'ip' and hash = $3)
+                 or (kind = 'fingerprint' and hash = $4)
+                 or (kind = 'subnet' and hash = $5)
+              )
+            group by discord_id
+            """,
+            guild_id,
+            discord_id,
+            ip_h or "",
+            fp_h or "",
+            sub_h or "",
+        )
+        return [dict(r) for r in rows]
+
+    # ---------------------------------------------------------------- banned list
+    async def banned_names(self, guild_id: int, exclude_discord_id: int | None = None) -> list[str]:
+        rows = await self.pool.fetch(
+            "select username, display_name from banned_accounts where guild_id = $1 and discord_id <> $2",
+            guild_id,
+            exclude_discord_id or 0,
+        )
+        names: list[str] = []
+        for r in rows:
+            if r["username"]:
+                names.append(r["username"])
+            if r["display_name"] and r["display_name"] != r["username"]:
+                names.append(r["display_name"])
+        return names
+
+    async def add_banned_account(
+        self,
+        guild_id: int,
+        discord_id: int,
+        username: str,
+        display_name: str,
+        reason: str,
+        banned_by: int | None,
+    ) -> None:
+        await self.pool.execute(
+            """
+            insert into banned_accounts (guild_id, discord_id, username, display_name, reason, banned_by)
+            values ($1, $2, $3, $4, $5, $6)
+            on conflict (guild_id, discord_id) do update
+            set username = excluded.username, display_name = excluded.display_name,
+                reason = excluded.reason, banned_by = excluded.banned_by, banned_at = now()
+            """,
+            guild_id,
+            discord_id,
+            username,
+            display_name,
+            reason,
+            banned_by,
+        )
+
+    async def list_banned(self, guild_id: int, limit: int = 200) -> list[dict[str, Any]]:
+        rows = await self.pool.fetch(
+            "select * from banned_accounts where guild_id = $1 order by banned_at desc limit $2",
+            guild_id,
+            limit,
+        )
+        return [dict(r) for r in rows]
+
+    async def remove_banned(self, guild_id: int, discord_id: int) -> None:
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    "delete from banned_accounts where guild_id = $1 and discord_id = $2",
+                    guild_id,
+                    discord_id,
+                )
+                await conn.execute(
+                    "delete from identity_hashes where guild_id = $1 and discord_id = $2 and status = 'banned'",
+                    guild_id,
+                    discord_id,
+                )
+
+    # --------------------------------------------------------------- mod decisions
+    async def approve_verification(
+        self, verification_id: Any, actor_id: int | None, actor_name: str, note: str = "", expires_at: dt.datetime | None = None
+    ) -> dict[str, Any] | None:
+        vid = _as_uuid(verification_id)
+        now = _now()
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                row = await conn.fetchrow(
+                    """
+                    update verifications
+                    set status = $2, verdict = 'review', decided_at = $3, decided_by = $4,
+                        decision_note = $5, updated_at = $3, review_reason = ''
+                    where id = $1
+                    returning *
+                    """,
+                    vid,
+                    STATUS_APPROVED,
+                    now,
+                    actor_id,
+                    note or "approved by moderator",
+                )
+                if row is None:
+                    return None
+                if expires_at is None:
+                    guild = await conn.fetchrow("select hash_retention_days from guilds where id = $1", row["guild_id"])
+                    days = int(guild["hash_retention_days"]) if guild else 90
+                    expires_at = now + dt.timedelta(days=days)
+                await conn.execute(
+                    "update identity_hashes set status = $3, expires_at = greatest(expires_at, $4) where guild_id = $1 and discord_id = $2",
+                    row["guild_id"],
+                    row["discord_id"],
+                    HASH_STATUS_VERIFIED,
+                    expires_at,
+                )
+                await conn.execute(
+                    """
+                    insert into audit_log (guild_id, actor_id, actor_name, action, target_type, target_id, details)
+                    values ($1, $2, $3, 'verification.approved', 'discord_user', $4, $5)
+                    """,
+                    row["guild_id"],
+                    actor_id,
+                    actor_name,
+                    str(row["discord_id"]),
+                    {"verification_id": str(vid), "note": note, "card": row["card"]},
+                )
+                return dict(row)
+
+    async def confirm_alt(
+        self, verification_id: Any, actor_id: int | None, actor_name: str, note: str = ""
+    ) -> dict[str, Any] | None:
+        """Confirm an alt: ban the account, move its hashes to the banned list,
+        inherit hashes onto this account, and flag linked accounts."""
+        vid = _as_uuid(verification_id)
+        now = _now()
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                v = await conn.fetchrow("select * from verifications where id = $1 for update", vid)
+                if v is None:
+                    return None
+                guild = await conn.fetchrow("select hash_retention_days from guilds where id = $1", v["guild_id"])
+                days = int(guild["hash_retention_days"]) if guild else 90
+                expiry = now + dt.timedelta(days=days)
+                row = await conn.fetchrow(
+                    """
+                    update verifications
+                    set status = $2, verdict = 'block', decided_at = $3, decided_by = $4,
+                        decision_note = $5, updated_at = $3, review_reason = ''
+                    where id = $1 returning *
+                    """,
+                    vid,
+                    STATUS_BANNED,
+                    now,
+                    actor_id,
+                    note or "confirmed alt by moderator",
+                )
+                await conn.execute(
+                    """
+                    insert into banned_accounts (guild_id, discord_id, username, display_name, reason, banned_by)
+                    values ($1, $2, $3, $4, $5, $6)
+                    on conflict (guild_id, discord_id) do update
+                    set username = excluded.username, display_name = excluded.display_name,
+                        reason = excluded.reason, banned_by = excluded.banned_by, banned_at = now()
+                    """,
+                    v["guild_id"],
+                    v["discord_id"],
+                    v["username"],
+                    v["display_name"],
+                    note or "confirmed alt by moderator",
+                    actor_id,
+                )
+                # All hashes this account ever used in this guild become banned.
+                await conn.execute(
+                    """
+                    update identity_hashes set status = $3, expires_at = greatest(expires_at, $4)
+                    where guild_id = $1 and discord_id = $2
+                    """,
+                    v["guild_id"],
+                    v["discord_id"],
+                    HASH_STATUS_BANNED,
+                    expiry,
+                )
+                # Inherit the hashes of the current verification too.
+                for kind, value in (
+                    (HASH_KIND_IP, v["ip_hash"]),
+                    (HASH_KIND_SUBNET, v["subnet_hash"]),
+                    (HASH_KIND_FINGERPRINT, v["fingerprint_hash"]),
+                ):
+                    if not value:
+                        continue
+                    await conn.execute(
+                        """
+                        insert into identity_hashes
+                            (guild_id, discord_id, discord_name, kind, hash, status, verification_id, expires_at)
+                        values ($1, $2, $3, $4, $5, $6, $7, $8)
+                        on conflict (guild_id, kind, hash, discord_id) do update
+                        set status = 'banned', expires_at = greatest(identity_hashes.expires_at, excluded.expires_at)
+                        """,
+                        v["guild_id"],
+                        v["discord_id"],
+                        v["username"],
+                        kind,
+                        value,
+                        HASH_STATUS_BANNED,
+                        vid,
+                        expiry,
+                    )
+
+                # Flag linked accounts that share any of this account's hashes.
+                linked_rows = await conn.fetch(
+                    """
+                    select distinct discord_id, discord_name from identity_hashes
+                    where guild_id = $1 and discord_id <> $2 and expires_at > now()
+                      and (
+                            (kind = 'ip' and hash = $3)
+                         or (kind = 'subnet' and hash = $4)
+                         or (kind = 'fingerprint' and hash = $5)
+                      )
+                    """,
+                    v["guild_id"],
+                    v["discord_id"],
+                    v["ip_hash"] or "",
+                    v["subnet_hash"] or "",
+                    v["fingerprint_hash"] or "",
+                )
+                flagged: list[int] = []
+                for link in linked_rows:
+                    await conn.execute(
+                        """
+                        insert into account_flags (guild_id, discord_id, discord_name, reason, source_discord_id)
+                        values ($1, $2, $3, $4, $5)
+                        on conflict (guild_id, discord_id) where cleared_at is null do nothing
+                        """,
+                        v["guild_id"],
+                        link["discord_id"],
+                        link["discord_name"],
+                        f"shares IP or device with banned account {v['discord_id']}",
+                        v["discord_id"],
+                    )
+                    flagged.append(int(link["discord_id"]))
+
+                await conn.execute(
+                    """
+                    insert into audit_log (guild_id, actor_id, actor_name, action, target_type, target_id, details)
+                    values ($1, $2, $3, 'verification.alt_confirmed', 'discord_user', $4, $5)
+                    """,
+                    v["guild_id"],
+                    actor_id,
+                    actor_name,
+                    str(v["discord_id"]),
+                    {
+                        "verification_id": str(vid),
+                        "note": note,
+                        "flagged_linked_accounts": flagged,
+                        "card": v["card"],
+                    },
+                )
+                result = dict(row)
+                result["flagged_linked_accounts"] = flagged
+                return result
+
+    # ------------------------------------------------------------------ flags
+    async def list_flags(self, guild_id: int, include_cleared: bool = False) -> list[dict[str, Any]]:
+        sql = "select * from account_flags where guild_id = $1"
+        if not include_cleared:
+            sql += " and cleared_at is null"
+        sql += " order by created_at desc limit 200"
+        rows = await self.pool.fetch(sql, guild_id)
+        return [dict(r) for r in rows]
+
+    async def clear_flag(self, guild_id: int, flag_id: int, actor_id: int | None, actor_name: str) -> None:
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                row = await conn.fetchrow(
+                    "update account_flags set cleared_at = now(), cleared_by = $3 where guild_id = $1 and id = $2 returning *",
+                    guild_id,
+                    flag_id,
+                    actor_id,
+                )
+                if row:
+                    await conn.execute(
+                        """
+                        insert into audit_log (guild_id, actor_id, actor_name, action, target_type, target_id, details)
+                        values ($1, $2, $3, 'flag.cleared', 'discord_user', $4, $5)
+                        """,
+                        guild_id,
+                        actor_id,
+                        actor_name,
+                        str(row["discord_id"]),
+                        {"flag_id": flag_id},
+                    )
+
+    async def flags_pending_role_removal(self) -> list[dict[str, Any]]:
+        rows = await self.pool.fetch(
+            """
+            select f.*, g.verified_role_id from account_flags f
+            join guilds g on g.id = f.guild_id
+            where f.cleared_at is null and f.role_removed_at is null and g.verified_role_id is not null
+            order by f.created_at
+            limit 50
+            """
+        )
+        return [dict(r) for r in rows]
+
+    async def mark_flag_role_removed(self, flag_id: int) -> None:
+        await self.pool.execute(
+            "update account_flags set role_removed_at = now() where id = $1", flag_id
+        )
+
+    # ------------------------------------------------------------------ appeals
+    async def create_appeal(
+        self,
+        guild_id: int,
+        discord_id: int,
+        username: str,
+        verification_id: Any | None,
+        message: str,
+    ) -> dict[str, Any] | None:
+        try:
+            row = await self.pool.fetchrow(
+                """
+                insert into appeals (guild_id, discord_id, username, verification_id, message)
+                values ($1, $2, $3, $4, $5) returning *
+                """,
+                guild_id,
+                discord_id,
+                username,
+                _as_uuid(verification_id) if verification_id else None,
+                message,
+            )
+            return dict(row) if row else None
+        except asyncpg.UniqueViolationError:
+            return None
+
+    async def list_appeals(self, guild_id: int, status: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        if status:
+            rows = await self.pool.fetch(
+                "select * from appeals where guild_id = $1 and status = $2 order by created_at desc limit $3",
+                guild_id,
+                status,
+                limit,
+            )
+        else:
+            rows = await self.pool.fetch(
+                "select * from appeals where guild_id = $1 order by created_at desc limit $2",
+                guild_id,
+                limit,
+            )
+        return [dict(r) for r in rows]
+
+    async def get_appeal(self, appeal_id: Any) -> dict[str, Any] | None:
+        row = await self.pool.fetchrow("select * from appeals where id = $1", _as_uuid(appeal_id))
+        return dict(row) if row else None
+
+    async def open_appeal_for(self, guild_id: int, discord_id: int) -> dict[str, Any] | None:
+        row = await self.pool.fetchrow(
+            "select * from appeals where guild_id = $1 and discord_id = $2 and status = 'open'",
+            guild_id,
+            discord_id,
+        )
+        return dict(row) if row else None
+
+    async def resolve_appeal(
+        self,
+        appeal_id: Any,
+        approve: bool,
+        actor_id: int | None,
+        actor_name: str,
+        note: str = "",
+    ) -> dict[str, Any] | None:
+        """Approve or deny an appeal. Approving whitelists the member's hashes
+        and sets their latest blocked/review/banned verification to approved."""
+        aid = _as_uuid(appeal_id)
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                appeal = await conn.fetchrow("select * from appeals where id = $1 for update", aid)
+                if appeal is None or appeal["status"] != "open":
+                    return None
+                status = "approved" if approve else "denied"
+                row = await conn.fetchrow(
+                    """
+                    update appeals set status = $2, resolved_at = now(), resolved_by = $3, resolution_note = $4
+                    where id = $1 returning *
+                    """,
+                    aid,
+                    status,
+                    actor_id,
+                    note,
+                )
+                guild = await conn.fetchrow("select hash_retention_days from guilds where id = $1", appeal["guild_id"])
+                days = int(guild["hash_retention_days"]) if guild else 90
+                expiry = _now() + dt.timedelta(days=days)
+                if approve:
+                    await conn.execute(
+                        """
+                        update identity_hashes set status = 'verified', expires_at = greatest(expires_at, $3)
+                        where guild_id = $1 and discord_id = $2
+                        """,
+                        appeal["guild_id"],
+                        appeal["discord_id"],
+                        expiry,
+                    )
+                    await conn.execute(
+                        "delete from banned_accounts where guild_id = $1 and discord_id = $2",
+                        appeal["guild_id"],
+                        appeal["discord_id"],
+                    )
+                    await conn.execute(
+                        """
+                        update account_flags set cleared_at = now(), cleared_by = $3
+                        where guild_id = $1 and discord_id = $2 and cleared_at is null
+                        """,
+                        appeal["guild_id"],
+                        appeal["discord_id"],
+                        actor_id,
+                    )
+                    await conn.execute(
+                        """
+                        update appeals set status = 'denied', resolved_at = now(), resolved_by = $3,
+                               resolution_note = 'Auto-denied: member already approved'
+                        where guild_id = $1 and discord_id = $2 and status = 'open' and id <> $4
+                        """,
+                        appeal["guild_id"],
+                        appeal["discord_id"],
+                        actor_id,
+                        aid,
+                    )
+                    target_verification = await conn.fetchrow(
+                        """
+                        select id from verifications
+                        where guild_id = $1 and discord_id = $2
+                        order by created_at desc limit 1
+                        """,
+                        appeal["guild_id"],
+                        appeal["discord_id"],
+                    )
+                    if target_verification:
+                        await conn.execute(
+                            """
+                            update verifications
+                            set status = 'approved', decided_at = now(), decided_by = $2,
+                                decision_note = $3, updated_at = now()
+                            where id = $1
+                            """,
+                            target_verification["id"],
+                            actor_id,
+                            note or "appeal approved",
+                        )
+                        await conn.execute(
+                            "update verifications set status = 'expired' where guild_id = $1 and discord_id = $2 and id <> $3 and status in ('review','blocked','banned','retry')",
+                            appeal["guild_id"],
+                            appeal["discord_id"],
+                            target_verification["id"],
+                        )
+                await conn.execute(
+                    """
+                    insert into audit_log (guild_id, actor_id, actor_name, action, target_type, target_id, details)
+                    values ($1, $2, $3, $4, 'appeal', $5, $6)
+                    """,
+                    appeal["guild_id"],
+                    actor_id,
+                    actor_name,
+                    "appeal.approved" if approve else "appeal.denied",
+                    str(aid),
+                    {"discord_id": appeal["discord_id"], "note": note},
+                )
+                return dict(row)
+
+    # --------------------------------------------------------------- audit log
+    async def add_audit(
+        self,
+        guild_id: int | None,
+        actor_id: int | None,
+        actor_name: str,
+        action: str,
+        target_type: str = "",
+        target_id: str = "",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        await self.pool.execute(
+            """
+            insert into audit_log (guild_id, actor_id, actor_name, action, target_type, target_id, details)
+            values ($1, $2, $3, $4, $5, $6, $7)
+            """,
+            guild_id,
+            actor_id,
+            actor_name,
+            action,
+            target_type,
+            target_id,
+            details or {},
+        )
+
+    async def list_audit(self, guild_id: int | None, limit: int = 100) -> list[dict[str, Any]]:
+        if guild_id is None:
+            rows = await self.pool.fetch(
+                "select * from audit_log order by created_at desc, id desc limit $1", limit
+            )
+        else:
+            rows = await self.pool.fetch(
+                "select * from audit_log where guild_id = $1 order by created_at desc, id desc limit $2",
+                guild_id,
+                limit,
+            )
+        return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------ bot work queue
+    async def pending_role_grants(self, limit: int = 50) -> list[dict[str, Any]]:
+        rows = await self.pool.fetch(
+            """
+            select v.id, v.guild_id, v.discord_id, g.verified_role_id
+            from verifications v join guilds g on g.id = v.guild_id
+            where v.status = 'approved' and v.role_applied_at is null and g.verified_role_id is not null
+            order by v.decided_at nulls first, v.created_at
+            limit $1
+            """,
+            limit,
+        )
+        return [dict(r) for r in rows]
+
+    async def mark_role_applied(self, verification_id: Any) -> None:
+        await self.pool.execute(
+            "update verifications set role_applied_at = now() where id = $1", _as_uuid(verification_id)
+        )
+
+    async def pending_ban_applications(self, limit: int = 50) -> list[dict[str, Any]]:
+        rows = await self.pool.fetch(
+            """
+            select id, guild_id, discord_id, decision_note from verifications
+            where status = 'banned' and ban_applied_at is null
+            order by decided_at nulls first, created_at
+            limit $1
+            """,
+            limit,
+        )
+        return [dict(r) for r in rows]
+
+    async def mark_ban_applied(self, verification_id: Any) -> None:
+        await self.pool.execute(
+            "update verifications set ban_applied_at = now() where id = $1", _as_uuid(verification_id)
+        )
+
+    async def pending_log_posts(self, limit: int = 50) -> list[dict[str, Any]]:
+        rows = await self.pool.fetch(
+            """
+            select v.id, v.guild_id, v.status, v.card, v.decided_at, v.verdict, v.points, v.clean_pct, g.log_channel_id
+            from verifications v join guilds g on g.id = v.guild_id
+            where g.log_channel_id is not null and v.log_posted_at is null
+              and v.status in ('approved','review','blocked','banned')
+              and v.card is not null
+            order by v.updated_at
+            limit $1
+            """,
+            limit,
+        )
+        return [dict(r) for r in rows]
+
+    async def mark_log_posted(self, verification_id: Any) -> None:
+        await self.pool.execute(
+            "update verifications set log_posted_at = now() where id = $1", _as_uuid(verification_id)
+        )
+
+    # ------------------------------------------------------------------ cleanup
+    async def cleanup(self, now: dt.datetime | None = None) -> dict[str, int]:
+        """Delete expired data. Safe to run often (bot runs it every 15 minutes)."""
+        now = now or _now()
+        counts: dict[str, int] = {}
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                # 1. Expired hashes
+                r = await conn.execute("delete from identity_hashes where expires_at <= $1", now)
+                counts["hashes_deleted"] = int(r.split()[-1])
+
+                # 2. Expired tokens (used or not, one day after expiry)
+                r = await conn.execute(
+                    "delete from verification_tokens where expires_at <= $1",
+                    now - dt.timedelta(days=1),
+                )
+                counts["tokens_deleted"] = int(r.split()[-1])
+
+                # 3. Review queue cards expire: clear card data and hashes
+                rows = await conn.fetch(
+                    """
+                    select id, guild_id, discord_id from verifications
+                    where expires_at <= $1 and status in ('review','retry','verifying','pending')
+                    """,
+                    now,
+                )
+                for row in rows:
+                    await conn.execute(
+                        """
+                        update verifications set status = 'expired', card = null, review_reason = '',
+                               points = 0, clean_pct = 100, updated_at = now()
+                        where id = $1
+                        """,
+                        row["id"],
+                    )
+                    await conn.execute(
+                        "delete from identity_hashes where guild_id = $1 and discord_id = $2 and status = 'review'",
+                        row["guild_id"],
+                        row["discord_id"],
+                    )
+                counts["review_cards_expired"] = len(rows)
+
+                # 4. Coarse data retention: strip geo/card data after its expiry
+                r = await conn.execute(
+                    """
+                    update verifications set card = null
+                    where coarse_expires_at <= $1 and card is not null
+                    """,
+                    now,
+                )
+                counts["cards_cleared"] = int(r.split()[-1])
+
+                # 5. Strip card snapshots from old audit log entries
+                r = await conn.execute(
+                    """
+                    update audit_log set details = details - 'card'
+                    where details ? 'card' and created_at < $1::timestamptz - interval '90 days'
+                    """,
+                    now,
+                )
+                counts["audit_cards_cleared"] = int(r.split()[-1])
+
+                # 6. Old audit entries for blocked verifications without card stay; audit is kept.
+                r = await conn.execute(
+                    "delete from verification_tokens where used_at is not null and used_at < $1::timestamptz - interval '7 days'",
+                    now,
+                )
+                counts["used_tokens_deleted"] = int(r.split()[-1])
+        return counts

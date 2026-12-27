@@ -1,0 +1,11 @@
+[project]
+name = "vouch"
+version = "1.0.0"
+description = "Privacy-first anti-alt and anti-VPN Discord verification bot"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = ["ignore::DeprecationWarning"]

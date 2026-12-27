@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Appeals · {{ guild.name or guild.id }}{% endblock %}
+{% block content %}
+<p class="eyebrow">Server dashboard</p>
+<h1>Appeals</h1>
+{% include "dashboard/_nav.html" %}
+
+{% if saved %}<div class="notice good">Appeal decision saved and written to the audit log.</div>{% endif %}
+
+<div class="notice warn">Approving an appeal whitelists that member's hashes as verified, removes them from the banned list, clears their flags and gives the role through the bot. Denying keeps the block.</div>
+
+{% if not appeals %}
+  <div class="card"><p class="muted">No appeals yet.</p></div>
+{% endif %}
+
+{% for a in appeals %}
+  <article class="card">
+    <div class="card-head">
+      <div>
+        <h2>{{ a.username or 'Unknown user' }} <span class="muted small mono">{{ a.discord_id }}</span></h2>
+        <p class="muted small">Submitted {{ a.created_at|dt }}{% if a.resolved_at %} · resolved {{ a.resolved_at|dt }}{% endif %}</p>
+      </div>
+      <span class="badge {{ 'approved' if a.status == 'approved' else ('blocked' if a.status == 'denied' else 'review') }}">{{ a.status }}</span>
+    </div>
+    <p>{{ a.message }}</p>
+    {% if a.resolution_note %}<p class="small muted">Moderator note: {{ a.resolution_note }}</p>{% endif %}
+    {% if a.status == 'open' %}
+      <hr>
+      <form method="post" action="/dashboard/guild/{{ guild.id }}/appeals/{{ a.id }}/approve" class="stack">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label for="note-{{ a.id }}">Note (optional)</label>
+        <input id="note-{{ a.id }}" name="note" maxlength="500" placeholder="Why this appeal is approved or denied">
+        <div class="button-row">
+          <button class="button" type="submit">Approve appeal</button>
+          <button class="button danger" type="submit" formaction="/dashboard/guild/{{ guild.id }}/appeals/{{ a.id }}/deny">Deny appeal</button>
+        </div>
+      </form>
+    {% endif %}
+  </article>
+{% endfor %}
+{% endblock %}

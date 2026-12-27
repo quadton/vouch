@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}Banned list · {{ guild.name or guild.id }}{% endblock %}
+{% block content %}
+<p class="eyebrow">Server dashboard</p>
+<h1>Banned list</h1>
+{% include "dashboard/_nav.html" %}
+
+{% if saved == 'added' %}<div class="notice good">Account added to the banned list. Names feed the similarity check.</div>{% endif %}
+{% if saved == 'removed' %}<div class="notice good">Account removed from the banned list. Its banned hashes in this server are deleted.</div>{% endif %}
+
+<section class="card">
+  <h2>Add a manual ban</h2>
+  <p class="muted small">Manual entries add the username to name similarity checks. Hashes are added only when you confirm an alt from the review queue.</p>
+  <form method="post" action="/dashboard/guild/{{ guild.id }}/banned/add" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="form-grid">
+      <div class="field">
+        <label for="discord_id">Discord ID</label>
+        <input id="discord_id" name="discord_id" inputmode="numeric" pattern="[0-9]+" required placeholder="123456789012345678">
+      </div>
+      <div class="field">
+        <label for="username">Username</label>
+        <input id="username" name="username" maxlength="100" required placeholder="banned username">
+      </div>
+      <div class="field">
+        <label for="reason">Reason</label>
+        <input id="reason" name="reason" maxlength="300" placeholder="e.g. Raiding, scam links">
+      </div>
+    </div>
+    <div class="button-row"><button class="button" type="submit">Add to banned list</button></div>
+  </form>
+</section>
+
+<section class="card">
+  <h2>Banned accounts</h2>
+  {% if banned %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Username</th><th>Discord ID</th><th>Reason</th><th>Banned</th><th>By</th><th></th></tr></thead>
+        <tbody>
+          {% for b in banned %}
+            <tr>
+              <td>{{ b.username }}{% if b.display_name %} <span class="muted small">({{ b.display_name }})</span>{% endif %}</td>
+              <td class="mono">{{ b.discord_id }}</td>
+              <td class="small">{{ b.reason or '-' }}</td>
+              <td class="small muted">{{ b.banned_at|dt }}</td>
+              <td class="small muted">{{ b.banned_by or '-' }}</td>
+              <td>
+                <form method="post" action="/dashboard/guild/{{ guild.id }}/banned/{{ b.discord_id }}/remove" class="inline-form">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <button class="button small secondary" type="submit">Remove</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="muted">No banned accounts yet.</p>
+  {% endif %}
+</section>
+{% endblock %}

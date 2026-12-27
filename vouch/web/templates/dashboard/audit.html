@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Audit log · {{ guild.name or guild.id }}{% endblock %}
+{% block content %}
+<p class="eyebrow">Server dashboard</p>
+<h1>Audit log</h1>
+{% include "dashboard/_nav.html" %}
+
+<section class="card">
+  <p class="muted small">Every verification, moderator decision, settings change, appeal and ban action is recorded here. Cards hold only hashes and coarse data. Card snapshots are removed after 90 days.</p>
+  {% if rows %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
+        <tbody>
+          {% for a in rows %}
+            <tr>
+              <td class="small muted">{{ a.created_at|dt }}</td>
+              <td class="small">{{ a.actor_name or 'vouch' }}{% if a.actor_id %} <span class="muted mono">{{ a.actor_id }}</span>{% endif %}</td>
+              <td class="small"><strong>{{ a.action }}</strong></td>
+              <td class="small mono">{{ a.target_id }}</td>
+              <td class="small">
+                {% set d = a.details or {} %}
+                {% if d.verdict %}verdict {{ d.verdict }}, {{ d.points }} points, {{ d.clean_pct }}% clean{% endif %}
+                {% if d.note %}<br>Note: {{ d.note }}{% endif %}
+                {% if d.changed %}<br>Changed: {{ d.changed|join(', ') }}{% endif %}
+                {% if d.flagged_linked_accounts is defined and d.flagged_linked_accounts %}<br>Flagged: {{ d.flagged_linked_accounts|join(', ') }}{% endif %}
+                {% if d.username %}<br>Username: {{ d.username }}{% endif %}
+                {% if d.reason %}<br>Reason: {{ d.reason }}{% endif %}
+                {% if d.card %}
+                  {% set item = {'card': d.card, 'status': d.verdict or 'checked', 'verdict': d.verdict, 'points': d.points, 'clean_pct': d.clean_pct, 'username': d.card.username, 'discord_id': d.card.discord_id, 'review_reason': '', 'join_method': '', 'invite_code': '', 'decision_note': '', 'decided_at': none, 'decided_by': none} %}
+                  {% include "_card.html" %}
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="muted">No audit entries yet.</p>
+  {% endif %}
+</section>
+{% endblock %}

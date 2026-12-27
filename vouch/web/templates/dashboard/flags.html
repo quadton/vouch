@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Flagged accounts · {{ guild.name or guild.id }}{% endblock %}
+{% block content %}
+<p class="eyebrow">Server dashboard</p>
+<h1>Flagged linked accounts</h1>
+{% include "dashboard/_nav.html" %}
+
+{% if saved %}<div class="notice good">Flag cleared.</div>{% endif %}
+
+<div class="notice warn">
+  When a moderator confirms an alt, Vouch flags other members who share an IP, subnet or device hash with that alt. The bot removes the verified role from flagged members until a moderator clears them. Clear a flag only after you check the member.
+</div>
+
+<section class="card">
+  {% if flags %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Member</th><th>Discord ID</th><th>Reason</th><th>Flagged</th><th>Role removed</th><th></th></tr></thead>
+        <tbody>
+          {% for f in flags %}
+            <tr>
+              <td>{{ f.discord_name or 'Unknown' }}</td>
+              <td class="mono">{{ f.discord_id }}</td>
+              <td class="small">{{ f.reason }}</td>
+              <td class="small muted">{{ f.created_at|dt }}</td>
+              <td class="small muted">{{ f.role_removed_at|dt if f.role_removed_at else 'pending' }}</td>
+              <td>
+                <form method="post" action="/dashboard/guild/{{ guild.id }}/flags/{{ f.id }}/clear" class="inline-form">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <button class="button small secondary" type="submit">Clear flag</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="muted">No active flags.</p>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Appeal a verification · Vouch{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <p class="eyebrow">Appeal</p>
+  <h1>Ask a moderator to review your verification</h1>
+  {% if submitted %}
+    <div class="notice good">Your appeal was sent. A moderator will review it. You can check back on this page for the result.</div>
+  {% endif %}
+
+  {% if not session %}
+    <p>Sign in with Discord so moderators know who is appealing. Only your Discord username and ID are shared with the server's moderators.</p>
+    <a class="button" href="{{ login_url }}">Sign in with Discord</a>
+  {% elif open_appeal %}
+    <div class="notice warn">
+      <strong>Your appeal is open.</strong> Sent {{ open_appeal.created_at|dt }}. A moderator will decide soon.
+    </div>
+    {% if guild %}<p class="muted">Server: {{ guild.name or guild.id }}</p>{% endif %}
+  {% elif guild %}
+    <p>Server: <strong>{{ guild.name or guild.id }}</strong></p>
+    <form method="post" action="/appeal" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="guild_id" value="{{ guild_id }}">
+      <label for="message">Why should a moderator approve you?</label>
+      <textarea id="message" name="message" rows="6" minlength="10" maxlength="2000" required
+                placeholder="Tell the moderators who you are. For example: I turned off my VPN and tried again, or I share a home with another member."></textarea>
+      <button class="button" type="submit">Send appeal</button>
+    </form>
+  {% else %}
+    <p>No blocked or held verification was found for your account. If you have a server ID, enter it below.</p>
+    <form method="post" action="/appeal" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label for="guild_id">Server ID</label>
+      <input id="guild_id" name="guild_id" inputmode="numeric" pattern="[0-9]+" required placeholder="e.g. 123456789012345678">
+      <label for="message">Your message</label>
+      <textarea id="message" name="message" rows="5" minlength="10" maxlength="2000" required></textarea>
+      <button class="button" type="submit">Send appeal</button>
+    </form>
+  {% endif %}
+
+  {% if session %}
+    <p class="muted small">Signed in as {{ session.uname }}. Your appeal is visible only to moderators of that server.</p>
+  {% endif %}
+</section>
+{% endblock %}

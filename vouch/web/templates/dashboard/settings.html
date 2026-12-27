@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}Settings · {{ guild.name or guild.id }}{% endblock %}
+{% block content %}
+<p class="eyebrow">Server dashboard</p>
+<h1>Settings</h1>
+{% include "dashboard/_nav.html" %}
+
+{% if saved %}<div class="notice good">Settings saved. The change is in the audit log.</div>{% endif %}
+{% if errors %}
+  <div class="notice bad">
+    <strong>Settings were not saved.</strong>
+    <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+  </div>
+{% endif %}
+
+<form method="post" action="/dashboard/guild/{{ guild.id }}/settings" class="stack">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+  <section class="card">
+    <h2>Discord setup</h2>
+    <p class="muted small">Right-click a role or channel in Discord with Developer Mode on, then Copy ID. The bot also sets these with <code>/vouch setup</code>.</p>
+    <div class="form-grid">
+      <div class="field">
+        <label for="name">Server display name</label>
+        <input id="name" name="name" value="{{ guild.name or '' }}" maxlength="100">
+      </div>
+      <div class="field">
+        <label for="verified_role_id">Verified role ID</label>
+        <input id="verified_role_id" name="verified_role_id" inputmode="numeric" value="{{ guild.verified_role_id or '' }}" placeholder="123456789012345678">
+        <span class="help">Granted after a pass or moderator approval.</span>
+      </div>
+      <div class="field">
+        <label for="verification_channel_id">Verification channel ID</label>
+        <input id="verification_channel_id" name="verification_channel_id" inputmode="numeric" value="{{ guild.verification_channel_id or '' }}" placeholder="123456789012345678">
+        <span class="help">Where new members see their verification link.</span>
+      </div>
+      <div class="field">
+        <label for="log_channel_id">Log channel ID (optional)</label>
+        <input id="log_channel_id" name="log_channel_id" inputmode="numeric" value="{{ guild.log_channel_id or '' }}" placeholder="123456789012345678">
+        <span class="help">Profile cards for each decision are posted here.</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Verdict thresholds</h2>
+    <div class="form-grid">
+      <div class="field">
+        <label for="review_threshold">Review at (points)</label>
+        <input id="review_threshold" name="review_threshold" type="number" min="0" max="1000" value="{{ guild.review_threshold }}">
+        <span class="help">Default 25. Below this: pass.</span>
+      </div>
+      <div class="field">
+        <label for="block_threshold">Block at (points)</label>
+        <input id="block_threshold" name="block_threshold" type="number" min="1" max="2000" value="{{ guild.block_threshold }}">
+        <span class="help">Default 55. Must be greater than the review threshold.</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Data retention</h2>
+    <div class="form-grid">
+      <div class="field">
+        <label for="hash_retention_days">Hash retention (days)</label>
+        <input id="hash_retention_days" name="hash_retention_days" type="number" min="1" max="3650" value="{{ guild.hash_retention_days }}">
+        <span class="help">Default 90. IP, subnet and fingerprint hashes are deleted after this.</span>
+      </div>
+      <div class="field">
+        <label for="review_retention_days">Review card retention (days)</label>
+        <input id="review_retention_days" name="review_retention_days" type="number" min="1" max="3650" value="{{ guild.review_retention_days }}">
+        <span class="help">Default 30. Unreviewed cards and coarse data (country, city, ASN) expire after this.</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Signal weights</h2>
+    <p class="muted small">Every signal adds points. Set a weight to 0 to turn that signal off. Defaults are in the hint text.</p>
+    <div class="weight-grid">
+      {% for key, default in default_weights.items() %}
+        <label for="weight_{{ key }}">{{ signal_labels.get(key, key) }} <span class="help">(default {{ default }})</span></label>
+        <input id="weight_{{ key }}" name="weight_{{ key }}" type="number" min="0" max="1000" value="{{ weights.get(key, default) }}">
+      {% endfor %}
+    </div>
+  </section>
+
+  <div class="button-row">
+    <button class="button" type="submit">Save settings</button>
+    <a class="button secondary" href="/security">What Vouch collects</a>
+  </div>
+</form>
+{% endblock %}

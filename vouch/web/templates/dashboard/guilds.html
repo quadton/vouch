@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Dashboard · Vouch{% endblock %}
+{% block content %}
+<p class="eyebrow">Moderator dashboard</p>
+<h1>Your servers</h1>
+<p class="muted">Signed in as {{ session.uname }}. You see servers where you have the Manage Server permission and where Vouch is set up.</p>
+
+{% if needs_scope %}
+  <div class="notice warn">
+    Vouch needs to read your server list to show your dashboard. Sign in again and accept the server list permission.
+  </div>
+  <a class="button" href="{{ reauth_url }}">Sign in again</a>
+{% elif guilds %}
+  <div class="grid two">
+    {% for g in guilds %}
+      <article class="card">
+        <h2>{{ g.name or 'Server ' ~ g.id }}</h2>
+        <p class="muted small mono">{{ g.id }}</p>
+        <p class="small">
+          Verified role: {% if g.verified_role_id %}<span class="mono">{{ g.verified_role_id }}</span>{% else %}<span class="badge review">not set</span>{% endif %}
+          · Verify channel: {% if g.verification_channel_id %}<span class="mono">{{ g.verification_channel_id }}</span>{% else %}<span class="badge review">not set</span>{% endif %}
+        </p>
+        <a class="button small" href="/dashboard/guild/{{ g.id }}">Open dashboard</a>
+      </article>
+    {% endfor %}
+  </div>
+{% else %}
+  <div class="card">
+    <h2>No servers yet</h2>
+    <p>Vouch is not set up on any server you manage. Invite the bot, then run <code>/vouch setup</code> in your server to choose the verified role and verification channel.</p>
+  </div>
+{% endif %}
+
+{% if is_superadmin %}
+  <p class="muted small">Superadmin access: you can open every configured server.</p>
+{% endif %}
+{% endblock %}
