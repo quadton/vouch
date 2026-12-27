@@ -3,6 +3,22 @@ name = "vouch"
 version = "1.0.0"
 description = "Privacy-first anti-alt and anti-VPN Discord verification bot"
 requires-python = ">=3.12"
+dependencies = [
+    "discord.py==2.4.0",
+    "fastapi==0.115.6",
+    "uvicorn[standard]==0.32.1",
+    "jinja2==3.1.4",
+    "asyncpg==0.30.0",
+    "httpx==0.28.1",
+    "python-multipart==0.0.19",
+    "python-dotenv==1.0.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==8.3.4",
+    "pytest-asyncio==0.24.0",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
