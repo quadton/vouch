@@ -106,7 +106,7 @@ pytest -q
 python run_web.py                 # http://localhost:8000
 
 # Bot (separate process, needs DISCORD_BOT_TOKEN)
-python -m vouch.bot.bot
+python -m vouch.bot.bot      # or: python vouch/bot/bot.py
 ```
 
 For local OAuth, set `OAUTH_REDIRECT_URL=http://localhost:8000/auth/callback` and `PUBLIC_BASE_URL=http://localhost:8000` in both the environment and the Discord portal.
@@ -133,8 +133,10 @@ cp .env.example .env    # fill values in the panel or in .env (never commit it)
 Process command:
 
 ```bash
-.venv/bin/python -m vouch.bot.bot
+.venv/bin/python vouch/bot/bot.py
 ```
+
+`python -m vouch.bot.bot` also works if the panel allows editing the command.
 
 Working directory: the repo root. Set the environment variables in the Orihost panel. The bot applies migrations on start, grants roles, bans confirmed alts, posts log cards and runs the cleanup worker every 15 minutes. Run exactly one bot process.
 

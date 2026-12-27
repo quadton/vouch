@@ -1,6 +1,7 @@
 """Vouch Discord bot (gateway process).
 
-Run on the owner's server (Orihost):  python -m vouch.bot.bot
+Run on the owner's server (Orihost):  python vouch/bot/bot.py
+Also works as a module:  python -m vouch.bot.bot
 
 The bot is the ONLY process that talks to the Discord gateway and changes
 roles or bans. The web app writes decisions to PostgreSQL; this process polls
@@ -11,15 +12,22 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
+import sys
+from pathlib import Path
+
+# Allow direct execution as a file: python vouch/bot/bot.py
+_PROJECT_ROOT = str(Path(__file__).resolve().parents[2])
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
 
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from ..config import Settings, get_settings
-from ..crypto import new_token, token_hash
-from ..db import Repository
-from ..models import STATUS_REVIEW
+from vouch.config import Settings, get_settings
+from vouch.crypto import new_token, token_hash
+from vouch.db import Repository
+from vouch.models import STATUS_REVIEW
 
 log = logging.getLogger("vouch.bot")
 

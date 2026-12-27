@@ -21,7 +21,7 @@ The bot is one long-running Python process. It holds `DISCORD_BOT_TOKEN` and is 
 4. Set the process command:
 
    ```bash
-   .venv/bin/python -m vouch.bot.bot
+   .venv/bin/python vouch/bot/bot.py
    ```
 
    Working directory: the repository root. Keep the process count at 1.
