@@ -4,7 +4,7 @@ The verify page, moderator dashboard and JSON API can run as a Vercel Python ser
 
 ## Steps
 
-1. Push the repo to GitHub and import it in Vercel. Framework preset: Other. No build command is needed; `vercel.json` rewrites all routes to `api/index.py`.
+1. Push the repo to GitHub and import it in Vercel. Framework preset: FastAPI (or Other). No build command is needed. The FastAPI preset sends all requests to `api/index.py` with the original path; do not add a catch-all rewrite in `vercel.json`, because Vercel routes rewritten requests using the destination path.
 2. Add environment variables in the Vercel project (Production and Preview):
 
    | Variable | Value |
