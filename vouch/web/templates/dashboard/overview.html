@@ -1,12 +1,12 @@
 {% extends "base.html" %}
-{% block title %}{{ guild.name or guild.id }} · Vouch{% endblock %}
+{% block title %}{{ guild.name or guild.id }} · CTA Verification{% endblock %}
 {% block content %}
 <p class="eyebrow">Server dashboard</p>
 <h1>{{ guild.name or ('Server ' ~ guild.id) }}</h1>
 {% include "dashboard/_nav.html" %}
 
 {% if not guild.verified_role_id %}
-  <div class="notice warn">No verified role is set yet. Members cannot get access. Open <a href="/dashboard/guild/{{ guild.id }}/settings">Settings</a> and set the role ID. You can also run <code>/vouch setup</code> in Discord.</div>
+  <div class="notice warn">No verified role is set yet. Members cannot get access. Open <a href="/dashboard/guild/{{ guild.id }}/settings">Settings</a> and set the role ID. You can also run <code>/vouch verification setup</code> in Discord.</div>
 {% endif %}
 
 <div class="stats">
@@ -29,7 +29,7 @@
       <dt>Verify channel</dt><dd>{% if guild.verification_channel_id %}<span class="mono">{{ guild.verification_channel_id }}</span>{% else %}not set{% endif %}</dd>
       <dt>Log channel</dt><dd>{% if guild.log_channel_id %}<span class="mono">{{ guild.log_channel_id }}</span>{% else %}not set{% endif %}</dd>
     </dl>
-    <p class="small muted">The bot grants the verified role from the database within about 10 seconds after a pass or approval.</p>
+    <p class="small muted">The bot grants the verified role from the database within about 10 seconds after a pass or approval. Logs are kept for {{ guild.get('log_retention_days', 30) }} days.</p>
   </section>
 
   <section class="card">
@@ -58,10 +58,10 @@
 <section class="card">
   <h2>How members verify</h2>
   <ol class="plain-list">
-    <li>A new member joins. Vouch keeps the verified role off and sends a one-time link in the verify channel and by DM when DMs are open.</li>
-    <li>The member signs in with Discord on the Vouch verify page. Vouch checks the account and the connection.</li>
-    <li>Pass: the bot grants the verified role. VPN or proxy: the page shows “Turn off your VPN and try again”. Review: the account waits in the review queue below.</li>
+    <li>A new member joins. CTA Verification keeps the verified role off and sends a private one-time link by DM. If DMs are closed, the member clicks Verify or runs <code>/vouch verify</code> for a private link. Links are never posted publicly.</li>
+    <li>The member signs in with Discord on the verify page. CTA Verification checks the account and the connection.</li>
+    <li>Pass: the bot grants the verified role. Confirmed VPN, proxy or Tor: rejected immediately, with no retry and no review bypass. Review: the account waits in the review queue below.</li>
   </ol>
-  <p class="small muted">Discord commands: <code>/vouch setup</code>, <code>/vouch status</code>, <code>/vouch link</code> (new link for one member).</p>
+  <p class="small muted">Discord command groups: <code>/vouch verification</code>, <code>/vouch security</code>, <code>/vouch logging</code>, <code>/vouch config</code>, <code>/vouch profile</code>. Use <code>/vouch help</code> in Discord.</p>
 </section>
 {% endblock %}

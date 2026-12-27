@@ -9,6 +9,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
+from ..logging_system import emit_event
 from ..models import STATUS_BLOCKED, STATUS_REVIEW, STATUS_RETRY
 from ..scoring import DEFAULT_WEIGHTS, SIGNAL_LABELS, merged_weights
 from .deps import (
@@ -122,11 +123,19 @@ async def queue_approve(request: Request, guild_id: int, verification_id: str):
     verification = await repo.get_verification(verification_id)
     if not verification or int(verification["guild_id"]) != int(guild_id):
         raise HTTPException(status_code=404, detail="Verification not found.")
+    note = str(form.get("note", ""))[:500]
     await repo.approve_verification(
         verification_id,
         actor_id=int(session["uid"]),
         actor_name=session.get("uname") or "",
-        note=str(form.get("note", ""))[:500],
+        note=note,
+    )
+    await emit_event(
+        repo, guild_id, "admin.moderator_action",
+        moderator_id=int(session["uid"]), moderator_name=session.get("uname") or "",
+        user_id=int(verification["discord_id"]), username=verification.get("username") or "",
+        decision="approved", risk="medium", detection="review_queue", summary="Moderator approved a held verification",
+        details={"verification_id": str(verification_id), "note": note},
     )
     return RedirectResponse(url=f"/dashboard/guild/{guild_id}/queue?saved=approved", status_code=303)
 
@@ -139,11 +148,19 @@ async def queue_confirm_alt(request: Request, guild_id: int, verification_id: st
     verification = await repo.get_verification(verification_id)
     if not verification or int(verification["guild_id"]) != int(guild_id):
         raise HTTPException(status_code=404, detail="Verification not found.")
+    note = str(form.get("note", ""))[:500]
     await repo.confirm_alt(
         verification_id,
         actor_id=int(session["uid"]),
         actor_name=session.get("uname") or "",
-        note=str(form.get("note", ""))[:500],
+        note=note,
+    )
+    await emit_event(
+        repo, guild_id, "admin.moderator_action",
+        moderator_id=int(session["uid"]), moderator_name=session.get("uname") or "",
+        user_id=int(verification["discord_id"]), username=verification.get("username") or "",
+        decision="alt confirmed", risk="high", detection="review_queue", summary="Moderator confirmed an alt account",
+        details={"verification_id": str(verification_id), "note": note},
     )
     return RedirectResponse(url=f"/dashboard/guild/{guild_id}/queue?saved=alt", status_code=303)
 
@@ -200,6 +217,13 @@ async def settings_save(request: Request, guild_id: int):
             target_type="guild",
             target_id=str(guild_id),
             details={"changed": sorted(changed.keys()), "weights": fields.get("weights")},
+        )
+        await emit_event(
+            repo, guild_id, "admin.config_changed",
+            moderator_id=int(session["uid"]), moderator_name=session.get("uname") or "",
+            decision="settings updated", risk="low", detection="dashboard",
+            summary="Server configuration changed in the dashboard",
+            details={"changed": sorted(changed.keys())},
         )
     return RedirectResponse(url=f"/dashboard/guild/{guild_id}/settings?saved=1", status_code=303)
 
@@ -305,12 +329,20 @@ async def appeal_decide(request: Request, guild_id: int, appeal_id: str, decisio
     appeal = await repo.get_appeal(appeal_id)
     if not appeal or int(appeal["guild_id"]) != int(guild_id):
         raise HTTPException(status_code=404, detail="Appeal not found.")
+    note = str(form.get("note", ""))[:500]
     await repo.resolve_appeal(
         appeal_id,
         approve=(decision == "approve"),
         actor_id=int(session["uid"]),
         actor_name=session.get("uname") or "",
-        note=str(form.get("note", ""))[:500],
+        note=note,
+    )
+    await emit_event(
+        repo, guild_id, "admin.moderator_action",
+        moderator_id=int(session["uid"]), moderator_name=session.get("uname") or "",
+        user_id=int(appeal["discord_id"]), username=appeal.get("username") or "",
+        decision=decision, risk="medium", detection="appeal", summary=f"Moderator {decision}d an appeal",
+        details={"appeal_id": str(appeal_id), "note": note},
     )
     return RedirectResponse(url=f"/dashboard/guild/{guild_id}/appeals?saved={decision}d", status_code=303)
 

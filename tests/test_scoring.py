@@ -122,16 +122,20 @@ def test_age_signals():
 
 def test_network_flags():
     tor = score_context(baseline(flags={"tor"}))
-    assert tor.fired == [IP_TOR] and tor.points == 50 and tor.verdict == VERDICT_REVIEW
+    assert tor.fired == [IP_TOR] and tor.points == 50 and tor.verdict == VERDICT_BLOCK
+    assert tor.retryable_vpn is False and tor.prohibited_network is True
     proxy = score_context(baseline(flags={"proxy"}))
-    assert proxy.fired == [IP_PROXY] and proxy.points == 30
+    assert proxy.fired == [IP_PROXY] and proxy.points == 30 and proxy.verdict == VERDICT_BLOCK
+    assert proxy.prohibited_network is True
     vpn = score_context(baseline(flags={"vpn"}))
-    assert vpn.fired == [IP_VPN] and vpn.points == 25
+    assert vpn.fired == [IP_VPN] and vpn.points == 25 and vpn.verdict == VERDICT_BLOCK
+    assert vpn.prohibited_network is True
     hosting = score_context(baseline(flags={"hosting"}))
-    assert hosting.fired == [IP_HOSTING] and hosting.points == 15
+    assert hosting.fired == [IP_HOSTING] and hosting.points == 15 and hosting.verdict == VERDICT_PASS
+    assert hosting.prohibited_network is False
     tor_ip = score_context(baseline(flags={"tor", "hosting"}))
     assert tor_ip.points == 65 and tor_ip.verdict == VERDICT_BLOCK
-    assert tor_ip.retryable_vpn is True
+    assert tor_ip.retryable_vpn is False and tor_ip.prohibited_network is True
 
 
 def test_hash_match_signals():
@@ -152,16 +156,24 @@ def test_hash_match_signals():
     assert verified_fp.points == 20 and verified_fp.verdict == VERDICT_PASS
 
 
-def test_vpn_block_is_retryable_but_hard_block_is_not():
-    # Block from a banned-IP match alone: not retryable.
+def test_prohibited_connections_are_always_blocked():
+    # Block from a banned hash match alone: not a prohibited connection.
     hard = score_context(baseline(banned_ip_match=True))
     assert hard.verdict == VERDICT_BLOCK and hard.retryable_vpn is False
-    # Block that includes proxy or Tor: retryable.
-    retry = score_context(baseline(flags={"proxy"}, banned_fingerprint_match=True))
-    assert retry.verdict == VERDICT_BLOCK and retry.retryable_vpn is True
-    # Review band with VPN flag is not a block, so no retry.
-    vpn_review = score_context(baseline(flags={"vpn", "hosting"}))
-    assert vpn_review.verdict == VERDICT_REVIEW and vpn_review.retryable_vpn is False
+    assert hard.prohibited_network is False
+    # Any confirmed VPN, proxy or Tor flag is blocked immediately.
+    for flag in ("vpn", "proxy", "tor"):
+        result = score_context(baseline(flags={flag}))
+        assert result.verdict == VERDICT_BLOCK
+        assert result.retryable_vpn is False
+        assert result.prohibited_network is True
+        assert result.prohibited_flags == [flag]
+    # Even with thresholds set very high, a confirmed connection is blocked.
+    override = score_context(baseline(flags={"vpn"}), review_at=500, block_at=1000)
+    assert override.verdict == VERDICT_BLOCK and override.prohibited_network is True
+    # Hosting on its own is not a prohibited connection.
+    hosting = score_context(baseline(flags={"hosting"}))
+    assert hosting.prohibited_network is False
 
 
 def test_name_similarity_handles_leetspeak_and_case():

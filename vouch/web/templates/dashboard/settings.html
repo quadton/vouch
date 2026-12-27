@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Settings · {{ guild.name or guild.id }}{% endblock %}
+{% block title %}Settings · {{ guild.name or guild.id }} · CTA Verification{% endblock %}
 {% block content %}
 <p class="eyebrow">Server dashboard</p>
 <h1>Settings</h1>
@@ -18,7 +18,7 @@
 
   <section class="card">
     <h2>Discord setup</h2>
-    <p class="muted small">Right-click a role or channel in Discord with Developer Mode on, then Copy ID. The bot also sets these with <code>/vouch setup</code>.</p>
+    <p class="muted small">Right-click a role or channel in Discord with Developer Mode on, then Copy ID. The bot also sets these with <code>/vouch verification setup</code>.</p>
     <div class="form-grid">
       <div class="field">
         <label for="name">Server display name</label>
@@ -37,7 +37,7 @@
       <div class="field">
         <label for="log_channel_id">Log channel ID (optional)</label>
         <input id="log_channel_id" name="log_channel_id" inputmode="numeric" value="{{ guild.log_channel_id or '' }}" placeholder="123456789012345678">
-        <span class="help">Profile cards for each decision are posted here.</span>
+        <span class="help">Structured verification, security and admin logs are posted here.</span>
       </div>
     </div>
   </section>
@@ -69,8 +69,32 @@
       <div class="field">
         <label for="review_retention_days">Review card retention (days)</label>
         <input id="review_retention_days" name="review_retention_days" type="number" min="1" max="3650" value="{{ guild.review_retention_days }}">
-        <span class="help">Default 30. Unreviewed cards and coarse data (country, city, ASN) expire after this.</span>
+        <span class="help">Default 30. Unreviewed cards and coarse data expire after this.</span>
       </div>
+      <div class="field">
+        <label for="log_retention_days">Log retention (days)</label>
+        <input id="log_retention_days" name="log_retention_days" type="number" min="1" max="3650" value="{{ guild.get('log_retention_days', 30) }}">
+        <span class="help">Default 30. Structured log events are deleted after this.</span>
+      </div>
+      <div class="field">
+        <label for="min_account_age_days">Minimum account age (days)</label>
+        <input id="min_account_age_days" name="min_account_age_days" type="number" min="0" max="3650" value="{{ guild.get('min_account_age_days', 0) }}">
+        <span class="help">0 turns the restriction off. Younger accounts are rejected immediately.</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Log categories</h2>
+    <p class="muted small">Turn independent log categories on or off. Immediate rejection of confirmed VPN, proxy and Tor connections is always on.</p>
+    {% set log_cats = guild.get('log_categories') or {} %}
+    <div class="form-grid">
+      {% for cat in ['verification', 'security', 'admin'] %}
+        <div class="field">
+          <input type="hidden" name="log_cat_{{ cat }}" value="0">
+          <label><input type="checkbox" name="log_cat_{{ cat }}" value="1" {% if log_cats.get(cat, true) %}checked{% endif %}> Log {{ cat }} events</label>
+        </div>
+      {% endfor %}
     </div>
   </section>
 
@@ -87,7 +111,7 @@
 
   <div class="button-row">
     <button class="button" type="submit">Save settings</button>
-    <a class="button secondary" href="/security">What Vouch collects</a>
+    <a class="button secondary" href="/security">What CTA Verification collects</a>
   </div>
 </form>
 {% endblock %}

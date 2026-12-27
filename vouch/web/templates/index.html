@@ -1,10 +1,10 @@
 {% extends "base.html" %}
-{% block title %}Vouch · Verification{% endblock %}
+{% block title %}CTA Verification · Secure server access{% endblock %}
 {% block content %}
 <section class="hero">
-  <p class="eyebrow">Anti-alt · Anti-VPN · Privacy-first</p>
+  <p class="eyebrow">CTA Verification · Privacy-first server security</p>
   <h1>Verify real members. Keep alt accounts out.</h1>
-  <p class="lede">Vouch checks new members for alts, VPNs, proxies and ban evasion. It stores only salted hashes and coarse location data. Raw IPs and device fingerprints are never saved.</p>
+  <p class="lede">CTA Verification checks new members for duplicate accounts, unsupported network connections and ban evasion. It stores only salted hashes and coarse connection data. Raw network addresses and device fingerprints are never saved.</p>
   <div class="hero-actions">
     <a class="button" href="/dashboard">Open the moderator dashboard</a>
     <a class="button secondary" href="/security">See exactly what we collect</a>
@@ -14,15 +14,15 @@
 <section class="grid three">
   <article class="card">
     <h2>For members</h2>
-    <p>Join the server. Open your one-time link. Sign in with Discord. The check takes a few seconds.</p>
+    <p>Join the server. Open your private one-time link. Sign in with Discord. The check takes a few seconds.</p>
   </article>
   <article class="card">
     <h2>For moderators</h2>
-    <p>Review held accounts with a clear score and profile card. Approve real people. Confirm alts with one click.</p>
+    <p>Review held accounts with a clear score and security profile card. Approve real people. Confirm alts with one click.</p>
   </article>
   <article class="card">
     <h2>For privacy</h2>
-    <p>No analytics. No raw IP storage. Hashes expire in 90 days by default. Review cards expire in 30 days.</p>
+    <p>No analytics. No raw network address storage. Hashes expire in 90 days by default. Review cards expire in 30 days.</p>
   </article>
 </section>
 
@@ -32,8 +32,9 @@
   <ul class="plain-list">
     <li><strong>0–24</strong> — pass. The verified role is granted.</li>
     <li><strong>25–54</strong> — moderator review. The account is held.</li>
-    <li><strong>55+</strong> — block. VPN and proxy blocks can be retried after turning the VPN off.</li>
+    <li><strong>55+</strong> — block.</li>
   </ul>
+  <p><strong>Confirmed VPN, proxy and Tor connections are always rejected immediately.</strong> They do not enter the review queue and do not get a retry page. Disconnect from the service and ask a moderator for a new private link.</p>
   <p class="muted">Clean percentage = 100 − points, clamped to 0–100. Server owners can change thresholds and every weight in the dashboard.</p>
 </section>
 {% endblock %}

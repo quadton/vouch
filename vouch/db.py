@@ -135,13 +135,17 @@ class Repository:
             "weights",
             "hash_retention_days",
             "review_retention_days",
+            "log_categories",
+            "log_retention_days",
+            "min_account_age_days",
+            "security_settings",
         }
         sets: list[str] = []
         args: list[Any] = []
         for i, (key, value) in enumerate(fields.items(), start=1):
             if key not in allowed:
                 continue
-            if key == "weights":
+            if key in ("weights", "log_categories", "security_settings"):
                 value = dict(value or {})
             args.append(value)
             sets.append(f"{key} = ${i}")
@@ -192,6 +196,28 @@ class Repository:
             now,
         )
         return result.endswith(" 1")
+
+    async def invalidate_tokens_for_user(self, guild_id: int, discord_id: int, now: dt.datetime | None = None) -> None:
+        """Expire every unused link for a member in a guild (immediate rejection)."""
+        now = now or _now()
+        await self.pool.execute(
+            """
+            update verification_tokens set used_at = $3
+            where guild_id = $1 and discord_id = $2 and used_at is null
+            """,
+            guild_id,
+            discord_id,
+            now,
+        )
+
+    async def count_tokens_for_user(self, guild_id: int, discord_id: int, since: dt.datetime) -> int:
+        val = await self.pool.fetchval(
+            "select count(*) from verification_tokens where guild_id = $1 and discord_id = $2 and created_at >= $3",
+            guild_id,
+            discord_id,
+            since,
+        )
+        return int(val or 0)
 
     # ------------------------------------------------------------ verifications
     async def create_verification(
@@ -257,6 +283,8 @@ class Repository:
             "log_posted_at",
             "coarse_expires_at",
             "expires_at",
+            "rejection_code",
+            "enforced",
         }
         sets: list[str] = []
         args: list[Any] = []
@@ -978,6 +1006,154 @@ class Repository:
             "update verifications set log_posted_at = now() where id = $1", _as_uuid(verification_id)
         )
 
+    # ---------------------------------------------------------- exemptions
+    async def add_exemption(
+        self,
+        guild_id: int,
+        discord_id: int,
+        username: str,
+        reason: str,
+        created_by: int | None,
+        expires_at: dt.datetime | None = None,
+    ) -> dict[str, Any]:
+        row = await self.pool.fetchrow(
+            """
+            insert into verification_exemptions (guild_id, discord_id, username, reason, created_by, expires_at)
+            values ($1, $2, $3, $4, $5, $6)
+            on conflict (guild_id, discord_id) do update
+            set username = excluded.username, reason = excluded.reason,
+                created_by = excluded.created_by, expires_at = excluded.expires_at, created_at = now()
+            returning *
+            """,
+            guild_id,
+            discord_id,
+            username,
+            reason,
+            created_by,
+            expires_at,
+        )
+        return dict(row)
+
+    async def remove_exemption(self, guild_id: int, discord_id: int) -> bool:
+        result = await self.pool.execute(
+            "delete from verification_exemptions where guild_id = $1 and discord_id = $2",
+            guild_id,
+            discord_id,
+        )
+        return result.endswith(" 1")
+
+    async def list_exemptions(self, guild_id: int, limit: int = 200) -> list[dict[str, Any]]:
+        rows = await self.pool.fetch(
+            "select * from verification_exemptions where guild_id = $1 order by created_at desc limit $2",
+            guild_id,
+            limit,
+        )
+        return [dict(r) for r in rows]
+
+    async def is_exempt(self, guild_id: int, discord_id: int) -> bool:
+        val = await self.pool.fetchval(
+            """
+            select 1 from verification_exemptions
+            where guild_id = $1 and discord_id = $2
+              and (expires_at is null or expires_at > now())
+            """,
+            guild_id,
+            discord_id,
+        )
+        return bool(val)
+
+    # ----------------------------------------------------- structured log events
+    async def enqueue_log_event(
+        self,
+        guild_id: int,
+        category: str,
+        event_type: str,
+        dedupe_key: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> int | None:
+        """Insert a log event once per dedupe key. Returns the new id or None."""
+        try:
+            row = await self.pool.fetchrow(
+                """
+                insert into log_events (guild_id, category, event_type, dedupe_key, payload)
+                values ($1, $2, $3, $4, $5)
+                on conflict (guild_id, dedupe_key) where dedupe_key is not null do nothing
+                returning id
+                """,
+                guild_id,
+                category,
+                event_type,
+                dedupe_key,
+                dict(payload or {}),
+            )
+            return int(row["id"]) if row else None
+        except asyncpg.UniqueViolationError:
+            return None
+
+    async def pending_log_events(self, limit: int = 50) -> list[dict[str, Any]]:
+        rows = await self.pool.fetch(
+            """
+            select e.*, g.log_channel_id, g.log_categories, g.name as guild_name
+            from log_events e join guilds g on g.id = e.guild_id
+            where e.delivered_at is null and e.next_attempt_at <= now()
+              and e.attempts < e.max_attempts
+            order by e.created_at
+            limit $1
+            """,
+            limit,
+        )
+        return [dict(r) for r in rows]
+
+    async def mark_log_event_delivered(self, event_id: int, channel_id: int | None) -> None:
+        await self.pool.execute(
+            "update log_events set delivered_at = now(), channel_id = coalesce($2, channel_id), last_error = '' where id = $1",
+            event_id,
+            channel_id,
+        )
+
+    async def mark_log_event_retry(self, event_id: int, error: str, delay_seconds: int) -> None:
+        await self.pool.execute(
+            """
+            update log_events
+            set attempts = attempts + 1, last_error = $2,
+                next_attempt_at = now() + make_interval(secs => $3)
+            where id = $1
+            """,
+            event_id,
+            error[:300],
+            max(5, int(delay_seconds)),
+        )
+
+    async def list_log_events(self, guild_id: int, category: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        if category:
+            rows = await self.pool.fetch(
+                "select * from log_events where guild_id = $1 and category = $2 order by created_at desc limit $3",
+                guild_id,
+                category,
+                limit,
+            )
+        else:
+            rows = await self.pool.fetch(
+                "select * from log_events where guild_id = $1 order by created_at desc limit $2",
+                guild_id,
+                limit,
+            )
+        return [dict(r) for r in rows]
+
+    async def count_log_events_by_type(self, guild_id: int, since: dt.datetime | None = None) -> dict[str, int]:
+        if since is None:
+            rows = await self.pool.fetch(
+                "select event_type, count(*) as n from log_events where guild_id = $1 group by event_type",
+                guild_id,
+            )
+        else:
+            rows = await self.pool.fetch(
+                "select event_type, count(*) as n from log_events where guild_id = $1 and created_at >= $2 group by event_type",
+                guild_id,
+                since,
+            )
+        return {r["event_type"]: int(r["n"]) for r in rows}
+
     # ------------------------------------------------------------------ cleanup
     async def cleanup(self, now: dt.datetime | None = None) -> dict[str, int]:
         """Delete expired data. Safe to run often (bot runs it every 15 minutes)."""
@@ -1018,6 +1194,16 @@ class Repository:
                         row["guild_id"],
                         row["discord_id"],
                     )
+                    await conn.execute(
+                        """
+                        insert into log_events (guild_id, category, event_type, dedupe_key, payload)
+                        values ($1, 'verification', 'verification.expired', $2, $3)
+                        on conflict (guild_id, dedupe_key) where dedupe_key is not null do nothing
+                        """,
+                        row["guild_id"],
+                        f"verification:{row['id']}:expired",
+                        {"user_id": row["discord_id"], "decision": "expired", "risk": "low", "summary": "Verification link or review card expired"},
+                    )
                 counts["review_cards_expired"] = len(rows)
 
                 # 4. Coarse data retention: strip geo/card data after its expiry
@@ -1046,4 +1232,14 @@ class Repository:
                     now,
                 )
                 counts["used_tokens_deleted"] = int(r.split()[-1])
+
+                # 7. Log event retention (per guild, default 30 days).
+                r = await conn.execute(
+                    """
+                    delete from log_events e using guilds g
+                    where e.guild_id = g.id and e.created_at < $1::timestamptz - make_interval(days => greatest(g.log_retention_days, 1))
+                    """,
+                    now,
+                )
+                counts["log_events_deleted"] = int(r.split()[-1])
         return counts

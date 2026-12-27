@@ -106,7 +106,7 @@ async def test_panel_command_requires_setup(settings, repo):
     interaction.response.send_message.assert_awaited_once()
     reply = interaction.response.send_message.await_args
     assert reply.kwargs["ephemeral"] is True
-    assert "Run /vouch setup first" in reply.args[0]
+    assert "verification setup" in reply.args[0]
 
 
 async def test_panel_button_creates_private_verification_link(settings, repo):
@@ -122,7 +122,9 @@ async def test_panel_button_creates_private_verification_link(settings, repo):
     interaction.response.send_message.assert_awaited_once()
     reply = interaction.response.send_message.await_args
     assert reply.kwargs["ephemeral"] is True
-    message = reply.args[0]
+    embed = reply.kwargs["embed"]
+    assert isinstance(embed, discord.Embed)
+    message = embed.description
     link = next(line for line in message.splitlines() if line.startswith("http"))
     prefix = f"{settings.public_base_url}/verify/100/"
     assert link.startswith(prefix)
@@ -169,7 +171,7 @@ async def test_panel_button_requires_setup(settings, repo):
     interaction.response.send_message.assert_awaited_once()
     reply = interaction.response.send_message.await_args
     assert reply.kwargs["ephemeral"] is True
-    assert "not set up" in reply.args[0]
+    assert "not set up" in reply.args[0].lower()
     assert repo.tokens == {}
 
 

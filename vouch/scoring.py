@@ -49,22 +49,22 @@ DEFAULT_WEIGHTS: dict[str, int] = {
 }
 
 SIGNAL_LABELS: dict[str, str] = {
-    IP_MATCH_BANNED: "IP matches a banned alt",
-    FINGERPRINT_MATCH_BANNED: "Device fingerprint matches a banned alt",
-    SUBNET_MATCH_BANNED: "/24 subnet matches a banned alt",
-    IP_MATCH_VERIFIED: "IP matches a verified member",
-    FINGERPRINT_MATCH_VERIFIED: "Device fingerprint matches a verified member",
+    IP_MATCH_BANNED: "Network matches a banned account",
+    FINGERPRINT_MATCH_BANNED: "Device matches a banned account",
+    SUBNET_MATCH_BANNED: "Network range matches a banned account",
+    IP_MATCH_VERIFIED: "Network matches a verified member",
+    FINGERPRINT_MATCH_VERIFIED: "Device matches a verified member",
     NAME_SIMILARITY_BANNED: "Name is very similar to a banned account",
-    IP_TOR: "IP is a Tor exit",
-    IP_PROXY: "IP is a proxy",
-    IP_VPN: "IP is a VPN",
-    IP_HOSTING: "IP is a datacenter / hosting range",
-    IP_MULTI_ACCOUNT: "Many accounts verified from this IP recently",
+    IP_TOR: "Connection uses Tor",
+    IP_PROXY: "Connection uses a proxy",
+    IP_VPN: "Connection uses a VPN",
+    IP_HOSTING: "Connection is from a hosting network",
+    IP_MULTI_ACCOUNT: "Many accounts connected from the same network recently",
     ACCOUNT_AGE_LT_7D: "Account is under 7 days old",
     ACCOUNT_AGE_LT_30D: "Account is under 30 days old",
     DEFAULT_AVATAR: "Account has the default avatar",
     JOIN_BURST_INVITE: "Join burst from the same invite",
-    TIMEZONE_MISMATCH: "Browser timezone does not match IP country",
+    TIMEZONE_MISMATCH: "Browser timezone does not match connection location",
 }
 
 DEFAULT_REVIEW_AT = 25
@@ -74,9 +74,9 @@ VERDICT_PASS = "pass"
 VERDICT_REVIEW = "review"
 VERDICT_BLOCK = "block"
 
-# Network flags that mean "VPN/proxy/Tor". If the IP has one of these and the
-# verdict is block, the member gets a retry page instead of a hard block.
+# Confirmed VPN/proxy/Tor flags cause immediate rejection, regardless of score.
 VPN_RETRY_FLAGS = frozenset({"tor", "proxy", "vpn"})
+PROHIBITED_CONNECTION_FLAGS = VPN_RETRY_FLAGS
 
 
 @dataclass
@@ -94,6 +94,8 @@ class ScoreResult:
     verdict: str
     hits: list[SignalHit] = field(default_factory=list)
     retryable_vpn: bool = False
+    prohibited_network: bool = False
+    prohibited_flags: list[str] = field(default_factory=list)
 
     @property
     def fired(self) -> list[str]:
@@ -280,31 +282,31 @@ def score_context(
             hits.append(SignalHit(key=key, points=pts, label=SIGNAL_LABELS.get(key, key), detail=detail))
 
     if ctx.banned_ip_match:
-        add(IP_MATCH_BANNED, "exact IP hash matches a banned alt")
+        add(IP_MATCH_BANNED, "exact network hash matches a banned alt")
     if ctx.banned_fingerprint_match:
-        add(FINGERPRINT_MATCH_BANNED, "device fingerprint hash matches a banned alt")
+        add(FINGERPRINT_MATCH_BANNED, "device hash matches a banned alt")
     if ctx.banned_subnet_match:
-        add(SUBNET_MATCH_BANNED, "subnet hash matches a banned alt")
+        add(SUBNET_MATCH_BANNED, "network range hash matches a banned alt")
     if ctx.verified_ip_match:
-        add(IP_MATCH_VERIFIED, "exact IP hash matches a verified member")
+        add(IP_MATCH_VERIFIED, "exact network hash matches a verified member")
     if ctx.verified_fingerprint_match:
-        add(FINGERPRINT_MATCH_VERIFIED, "device fingerprint hash matches a verified member")
+        add(FINGERPRINT_MATCH_VERIFIED, "device hash matches a verified member")
 
     score, match_name = best_name_match(ctx.username, ctx.banned_names, threshold=name_threshold)
     if score > 0:
         add(NAME_SIMILARITY_BANNED, f"similarity {score:.2f} to banned name")
 
     if "tor" in ctx.flags:
-        add(IP_TOR, "IP is listed as a Tor exit")
+        add(IP_TOR, "connection is listed as a Tor exit")
     if "proxy" in ctx.flags:
-        add(IP_PROXY, "IP is listed as a proxy")
+        add(IP_PROXY, "connection is listed as a proxy")
     if "vpn" in ctx.flags:
-        add(IP_VPN, "IP is listed as a VPN")
+        add(IP_VPN, "connection is listed as a VPN")
     if "hosting" in ctx.flags:
-        add(IP_HOSTING, "IP is in a hosting / datacenter range")
+        add(IP_HOSTING, "connection is from a hosting / datacenter range")
 
     if ctx.recent_ip_accounts >= ip_cluster_min:
-        add(IP_MULTI_ACCOUNT, f"{ctx.recent_ip_accounts} accounts from this IP within 15 minutes")
+        add(IP_MULTI_ACCOUNT, f"{ctx.recent_ip_accounts} accounts from this network within 15 minutes")
 
     age = max(0.0, float(ctx.account_age_days))
     if age < 7:
@@ -319,17 +321,22 @@ def score_context(
         add(JOIN_BURST_INVITE, f"{ctx.recent_invite_joins} joins from the same invite")
 
     if timezone_mismatch(ctx.browser_timezone, ctx.ip_country, ctx.ip_timezone):
-        add(TIMEZONE_MISMATCH, f"browser timezone {ctx.browser_timezone} vs IP location")
+        add(TIMEZONE_MISMATCH, f"browser timezone {ctx.browser_timezone} vs connection location")
 
     points = sum(h.points for h in hits)
+    prohibited_flags = sorted(set(ctx.flags) & PROHIBITED_CONNECTION_FLAGS)
     verdict = decide_verdict(points, review_at, block_at)
-    retryable = verdict == VERDICT_BLOCK and bool(ctx.flags & VPN_RETRY_FLAGS)
+    if prohibited_flags:
+        # Confirmed VPN, proxy or Tor connections are always rejected.
+        verdict = VERDICT_BLOCK
     return ScoreResult(
         points=points,
         clean_pct=clean_percentage(points),
         verdict=verdict,
         hits=hits,
-        retryable_vpn=retryable,
+        retryable_vpn=False,
+        prohibited_network=bool(prohibited_flags),
+        prohibited_flags=prohibited_flags,
     )
 
 

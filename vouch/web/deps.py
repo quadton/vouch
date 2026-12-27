@@ -175,7 +175,7 @@ async def load_guild_for_mod(request: Request, guild_id: int) -> tuple[dict[str,
         raise HTTPException(status_code=403, detail="You do not have permission to manage this server.")
     guild = await request.app.state.repo.get_guild(guild_id)
     if not guild:
-        raise HTTPException(status_code=404, detail="Server not configured. Invite Vouch and run /vouch setup in the server.")
+        raise HTTPException(status_code=404, detail="Server not configured. Invite CTA Verification and run /vouch verification setup in the server.")
     return session, guild
 
 

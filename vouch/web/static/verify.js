@@ -1,5 +1,6 @@
-/* Vouch verify page. Builds a local device fingerprint, sends it once with
-   the browser timezone, and renders the verdict. No third-party scripts. */
+/* CTA Verification verify page. Builds a local device fingerprint, sends it
+   once with the browser timezone, and renders the verdict. No third-party
+   scripts. Confirmed unsupported connections end verification immediately. */
 (function () {
   "use strict";
 
@@ -29,7 +30,6 @@
   }
 
   function fallbackHash(text) {
-    // FNV-1a 64-bit style hash for browsers without crypto.subtle.
     var h1 = 0x811c9dc5;
     var h2 = 0x01000193;
     for (var i = 0; i < text.length; i++) {
@@ -54,7 +54,7 @@
       ctx.fillStyle = "#1f6feb";
       ctx.fillRect(0, 0, 60, 40);
       ctx.fillStyle = "#141a29";
-      ctx.fillText("Vouch-check-9x7!", 4, 12);
+      ctx.fillText("CTA-check-9x7!", 4, 12);
       return canvas.toDataURL();
     } catch (e) {
       return "";
@@ -110,12 +110,6 @@
     }
   }
 
-  function verdictBadge(verdict, status) {
-    var label = verdict === "pass" ? "Passed" : verdict === "review" ? "Under review" : status === "retry" ? "VPN detected" : "Blocked";
-    var cls = verdict === "pass" ? "pass" : verdict === "review" ? "review" : "block";
-    return el("span", "badge " + cls, label);
-  }
-
   function addChecks(parent, checks) {
     if (!checks || !checks.length) {
       parent.appendChild(el("p", "muted", "No risk signals fired."));
@@ -128,7 +122,7 @@
       li.appendChild(el("span", c.points > 0 ? "points" : "points zero", "+" + c.points));
       list.appendChild(li);
     });
-    parent.appendChild(el("h3", "", "Signals that fired"));
+    parent.appendChild(el("h3", "", "Checks that need attention"));
     parent.appendChild(list);
   }
 
@@ -148,43 +142,39 @@
     resultBox.hidden = false;
 
     var status = data.status;
+    var reason = data.reason_code || "";
     var box = el("div");
 
     if (status === "approved") {
       box.appendChild(el("p", "eyebrow", "Verified"));
       box.appendChild(el("h1", "", "You are verified"));
       renderScore(box, data);
-      box.appendChild(el("p", "", "Welcome in. The verified role is granted in the server within a few seconds. Look for it in your role list."));
+      box.appendChild(el("p", "", data.message || "Welcome in. The verified role is granted in the server within a few seconds."));
       addChecks(box, data.checks);
-      var note = el("p", "muted small", "Vouch kept only salted hashes and coarse location data from this check. The raw IP and fingerprint are already gone.");
-      box.appendChild(note);
-    } else if (status === "retry") {
-      box.appendChild(el("p", "eyebrow", "VPN or proxy detected"));
-      box.appendChild(el("h1", "", "Turn off your VPN and try again"));
-      renderScore(box, data);
-      box.appendChild(el("p", "", "Vouch blocks VPNs, proxies and Tor exits. Turn off your VPN or proxy, then press Retry. If you share a VPN with many people, ask a moderator for help."));
-      addChecks(box, data.checks);
-      var retry = el("button", "button", "Retry check");
-      retry.type = "button";
-      retry.addEventListener("click", function () { runCheck(); });
-      box.appendChild(retry);
-      var appealLink = el("a", "button secondary", "Appeal to a moderator");
-      appealLink.href = "/appeal?guild_id=" + encodeURIComponent(guildId);
-      box.appendChild(appealLink);
+      box.appendChild(el("p", "muted small", "CTA Verification kept only salted hashes and coarse connection data from this check. The raw values are already gone."));
     } else if (status === "review") {
       box.appendChild(el("p", "eyebrow", "Held for review"));
       box.appendChild(el("h1", "", "A moderator will review your account"));
       renderScore(box, data);
-      box.appendChild(el("p", "", "Some signals need a human check. You do not need to do anything now. A moderator will approve you or contact you."));
+      box.appendChild(el("p", "", data.message || "Your account is held for moderator review. You do not need to do anything now."));
       addChecks(box, data.checks);
       var appeal = el("a", "button secondary", "Open an appeal");
       appeal.href = "/appeal?guild_id=" + encodeURIComponent(guildId);
       box.appendChild(appeal);
+    } else if (reason === "prohibited_connection" || reason === "account_age") {
+      // Final decision: no retry button and no appeal shortcut.
+      box.appendChild(el("p", "eyebrow", "Verification ended"));
+      box.appendChild(el("h1", "", "Verification could not continue"));
+      box.appendChild(el("p", "", data.message || "Your current network connection is not supported for verification. Ask a moderator for a new private link."));
+      var note = el("p", "muted small", reason === "prohibited_connection"
+        ? "This decision is final for this link. The link no longer works. Ask a moderator for a new private link after you change your connection."
+        : "Your account does not meet this server's minimum account age. Ask a moderator for help.");
+      box.appendChild(note);
     } else {
       box.appendChild(el("p", "eyebrow", "Blocked"));
       box.appendChild(el("h1", "", "Verification blocked"));
       renderScore(box, data);
-      box.appendChild(el("p", "", "Vouch found strong signs that this account is an alt of a banned member, or uses a blocked connection. If this is a mistake, you can ask a moderator to review it."));
+      box.appendChild(el("p", "", data.message || "We could not verify this account. If you think this is a mistake, you can ask a moderator to review it."));
       addChecks(box, data.checks);
       var appeal2 = el("a", "button", "Appeal to a moderator");
       appeal2.href = "/appeal?guild_id=" + encodeURIComponent(guildId);
@@ -201,14 +191,11 @@
     resultBox.hidden = false;
     resultBox.appendChild(el("p", "eyebrow", "Something went wrong"));
     resultBox.appendChild(el("h1", "", "Check did not finish"));
-    resultBox.appendChild(el("p", "", message || "Try again in a moment."));
+    resultBox.appendChild(el("p", "", message || "We could not securely validate your connection. Please try again later."));
     var retry = el("button", "button", "Try again");
     retry.type = "button";
     retry.addEventListener("click", function () { runCheck(); });
     resultBox.appendChild(retry);
-    var appeal = el("a", "button secondary", "Appeal to a moderator");
-    appeal.href = "/appeal?guild_id=" + encodeURIComponent(guildId);
-    resultBox.appendChild(appeal);
     loading.hidden = true;
   }
 
@@ -229,12 +216,12 @@
           window.location.href = "/";
           return;
         }
-        renderError(typeof data.error === "string" ? data.error : "The check could not run. Try again in a moment.");
+        renderError(typeof data.error === "string" ? data.error : "The check could not run. Please try again later.");
         return;
       }
       render(data);
     } catch (e) {
-      renderError("Network error. Check your connection and try again.");
+      renderError("We could not securely validate your connection. Please try again later.");
     }
   }
 

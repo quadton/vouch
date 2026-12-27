@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..logging_system import CATEGORIES, normalize_log_categories
 from ..scoring import DEFAULT_WEIGHTS
 
 
@@ -44,10 +45,31 @@ def parse_settings(raw: dict[str, Any], current: dict[str, Any]) -> tuple[dict[s
     if review_at is not None and block_at is not None and block_at <= review_at:
         errors.append("Block threshold must be greater than the review threshold")
 
-    for key, label in (("hash_retention_days", "Hash retention (days)"), ("review_retention_days", "Review card retention (days)")):
-        val = _opt_int(get(key, current.get(key, 90 if key == "hash_retention_days" else 30)), label, errors, 1, 3650)
+    for key, label in (
+        ("hash_retention_days", "Hash retention (days)"),
+        ("review_retention_days", "Review card retention (days)"),
+        ("log_retention_days", "Log retention (days)"),
+    ):
+        default = 90 if key == "hash_retention_days" else 30
+        val = _opt_int(get(key, current.get(key, default)), label, errors, 1, 3650)
         if val is not None:
             fields[key] = val
+
+    min_age = _opt_int(get("min_account_age_days", current.get("min_account_age_days", 0)), "Minimum account age (days)", errors, 0, 3650)
+    if min_age is not None:
+        fields["min_account_age_days"] = min_age
+
+    log_cats = current.get("log_categories") if isinstance(current.get("log_categories"), dict) else {}
+    raw_cats: dict[str, Any] = {}
+    if isinstance(raw.get("log_categories"), dict):
+        raw_cats = raw["log_categories"]
+    else:
+        for cat in CATEGORIES:
+            form_key = f"log_cat_{cat}"
+            if form_key in raw:
+                raw_cats[cat] = str(raw[form_key]).lower() in {"1", "true", "yes", "on"}
+    if raw_cats:
+        fields["log_categories"] = normalize_log_categories(raw_cats, log_cats)
 
     weights_in = raw.get("weights")
     weights = dict(current.get("weights") or {})

@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from .. import __version__
+from ..logging_system import emit_event
 from ..models import STATUS_REVIEW
 from .deps import check_csrf, get_session
 from .settings_utils import parse_settings
@@ -122,6 +123,13 @@ async def api_settings_put(request: Request, guild_id: int):
             target_id=str(guild_id),
             details={"changed": sorted(changed.keys()), "via": "api"},
         )
+        await emit_event(
+            request.app.state.repo, guild_id, "admin.config_changed",
+            moderator_id=int(session["uid"]), moderator_name=session.get("uname") or "",
+            decision="settings updated", risk="low", detection="api",
+            summary="Server configuration changed through the API",
+            details={"changed": sorted(changed.keys())},
+        )
     return {"settings": _iso(updated)}
 
 
@@ -144,6 +152,13 @@ async def api_approve(request: Request, guild_id: int, verification_id: str):
     row = await repo.approve_verification(
         verification_id, actor_id=int(session["uid"]), actor_name=session.get("uname") or "", note=note
     )
+    await emit_event(
+        repo, guild_id, "admin.moderator_action",
+        moderator_id=int(session["uid"]), moderator_name=session.get("uname") or "",
+        user_id=int(verification["discord_id"]), username=verification.get("username") or "",
+        decision="approved", risk="medium", detection="api", summary="Moderator approved a held verification",
+        details={"verification_id": str(verification_id), "note": note},
+    )
     return {"verification": _iso(row)}
 
 
@@ -165,6 +180,13 @@ async def api_confirm_alt(request: Request, guild_id: int, verification_id: str)
         pass
     row = await repo.confirm_alt(
         verification_id, actor_id=int(session["uid"]), actor_name=session.get("uname") or "", note=note
+    )
+    await emit_event(
+        repo, guild_id, "admin.moderator_action",
+        moderator_id=int(session["uid"]), moderator_name=session.get("uname") or "",
+        user_id=int(verification["discord_id"]), username=verification.get("username") or "",
+        decision="alt confirmed", risk="high", detection="api", summary="Moderator confirmed an alt account",
+        details={"verification_id": str(verification_id), "note": note},
     )
     return {"verification": _iso(row)}
 
@@ -216,4 +238,11 @@ async def api_appeal_decide(request: Request, guild_id: int, appeal_id: str, dec
     )
     if row is None:
         raise HTTPException(status_code=409, detail="Appeal was already resolved.")
+    await emit_event(
+        repo, guild_id, "admin.moderator_action",
+        moderator_id=int(session["uid"]), moderator_name=session.get("uname") or "",
+        user_id=int(appeal["discord_id"]), username=appeal.get("username") or "",
+        decision=decision, risk="medium", detection="api", summary=f"Moderator {decision}d an appeal",
+        details={"appeal_id": str(appeal_id), "note": note},
+    )
     return {"appeal": _iso(row), "ok": True}

@@ -1,31 +1,32 @@
 {% extends "base.html" %}
-{% block title %}Verify for {{ guild_name }} · Vouch{% endblock %}
+{% block title %}Verify for {{ guild_name }} · CTA Verification{% endblock %}
 {% block content %}
 <section class="card narrow center">
   {% if state == 'valid' %}
-    <p class="eyebrow">Verification</p>
+    <p class="eyebrow">CTA Verification</p>
     <h1>Verify to enter {{ guild_name }}</h1>
-    <p class="lede">Sign in with the Discord account that joined the server. This proves the account is yours. The link works one time only.</p>
+    <p class="lede">Sign in with the Discord account that joined the server. This proves the account is yours. The link works one time only and is only for you.</p>
     <ol class="steps">
       <li>Sign in with Discord.</li>
       <li>We check your connection, device and account age.</li>
-      <li>Pass: your verified role appears. VPN or proxy: turn it off and retry. Held: a moderator reviews you.</li>
+      <li>Pass: your verified role appears. Held: a moderator reviews you.</li>
+      <li>Confirmed VPN, proxy or Tor connections are rejected immediately. Disconnect from the service and ask a moderator for a new link.</li>
     </ol>
     <a class="button" href="{{ login_url }}">Sign in with Discord</a>
-    <p class="muted small">Vouch stores only salted hashes of your IP, subnet and device fingerprint. It never stores your raw IP or email. <a href="/security">Details</a>.</p>
+    <p class="muted small">CTA Verification stores only salted hashes of your network connection and device fingerprint. It never stores your raw network address or email. <a href="/security">Details</a>.</p>
   {% elif state == 'used' %}
     <h1>Link already used</h1>
-    <p>This one-time link was already used. If you finished sign-in, continue below. Otherwise ask a moderator for a new link.</p>
+    <p>This one-time link was already used. If you finished sign-in, continue below. Otherwise ask a moderator for a new private link.</p>
     <a class="button" href="/verify/check">Continue verification</a>
   {% elif state == 'expired' %}
     <h1>Link expired</h1>
-    <p>This verification link has expired. Ask a moderator in {{ guild_name }} for a new link.</p>
+    <p>This verification link has expired. Ask a moderator in {{ guild_name }} for a new private link.</p>
   {% elif state == 'not_configured' %}
     <h1>Server not set up</h1>
-    <p>This server has not finished its Vouch setup yet. Ask a moderator to run the setup command in the server.</p>
+    <p>This server has not finished its CTA Verification setup yet. Ask a moderator to run the setup command in the server.</p>
   {% else %}
     <h1>Link not valid</h1>
-    <p>This verification link is not valid. Ask a moderator in {{ guild_name }} for a new link.</p>
+    <p>This verification link is not valid. Ask a moderator in {{ guild_name }} for a new private link.</p>
   {% endif %}
 </section>
 {% endblock %}

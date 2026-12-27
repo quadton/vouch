@@ -140,7 +140,7 @@ async def test_pass_flow_stores_only_hashes(client, settings, repo: FakeRepo, in
     assert [g["discord_id"] for g in grants] == [OLD_ID]
 
 
-async def test_vpn_block_shows_retry_then_passes(client, settings, repo: FakeRepo, intel: FakeIntel, oauth: FakeOAuth):
+async def test_vpn_connection_is_rejected_immediately(client, settings, repo: FakeRepo, intel: FakeIntel, oauth: FakeOAuth):
     raw_token = "vpn-token"
     await issue_token(repo, settings, raw_token, OLD_ID)
     csrf = start_verification(client, oauth, repo, settings, raw_token, OLD_ID)
@@ -152,27 +152,44 @@ async def test_vpn_block_shows_retry_then_passes(client, settings, repo: FakeRep
     assert resp.status_code == 200
     data = resp.json()
     assert data["verdict"] == "block"
-    assert data["status"] == "retry"
-    assert data["retryable"] is True
+    assert data["status"] == "blocked"
+    assert data["retryable"] is False
+    assert data["reason_code"] == "prohibited_connection"
+    assert data["enforced"] is True
     assert data["points"] == 55
     assert {c["key"] for c in data["checks"]} == {"ip_vpn", "ip_proxy"}
-    # No hashes stored while in retry state
+    assert "VPN" in data["message"]
+    # No hashes stored and no trusted-member fingerprint registration
     assert [h for h in repo.hashes if h["discord_id"] == OLD_ID] == []
     row = await repo.get_verification(data["verification_id"])
-    assert row["status"] == "retry"
+    assert row["status"] == "blocked"
     assert row["attempts"] == 1
-
-    # Member turns the VPN off and retries
+    assert row["rejection_code"] == "prohibited_connection"
+    assert row["enforced"] is True
+    # All links for this member are invalidated, so refreshing or reopening fails
+    token_row = await repo.get_token(token_hash(settings.session_secret, raw_token))
+    assert token_row["used_at"] is not None
+    # Repeated requests return the same blocked result and cannot pass
     intel.flags_by_ip[vpn_ip] = set()
     resp2 = run_check(client, csrf, vpn_ip, fp="fp-vpn")
     assert resp2.status_code == 200
     data2 = resp2.json()
-    assert data2["status"] == "approved"
-    assert data2["verdict"] == "pass"
-    assert data2["clean_pct"] == 100
-    row2 = await repo.get_verification(data["verification_id"])
-    assert row2["attempts"] == 2
-    assert len([h for h in repo.hashes if h["discord_id"] == OLD_ID]) == 3
+    assert data2["status"] == "blocked"
+    assert data2["reason_code"] == "prohibited_connection"
+    assert [h for h in repo.hashes if h["discord_id"] == OLD_ID] == []
+    assert not await repo.pending_role_grants()
+    # Security events were queued for the detection and rejection
+    event_types = {e["event_type"] for e in repo.log_events}
+    assert {"security.vpn_detected", "security.proxy_detected", "verification.rejected"} <= event_types
+    # No raw network value is stored in log payloads
+    assert vpn_ip not in json.dumps(repo.log_events, default=str)
+    # A prohibited rejection cannot be appealed
+    appeal = client.post(
+        "/appeal",
+        data={"csrf_token": csrf, "guild_id": str(GUILD_ID), "message": "Please let me in despite the network block."},
+        follow_redirects=False,
+    )
+    assert appeal.status_code == 403
 
 
 async def test_review_band_linked_account_confirm_alt_and_inheritance(client, settings, repo: FakeRepo, intel: FakeIntel, oauth: FakeOAuth):
@@ -203,7 +220,7 @@ async def test_review_band_linked_account_confirm_alt_and_inheritance(client, se
 
     verification = await repo.get_verification(data["verification_id"])
     linked = verification["card"]["linked_accounts"]
-    assert any(l["discord_id"] == 900 and l["relation"] == "shares IP address" and l["status"] == "verified" for l in linked)
+    assert any(l["discord_id"] == 900 and l["relation"] == "shares network with a verified member" and l["status"] == "verified" for l in linked)
     stored = [h for h in repo.hashes if h["discord_id"] == bob_id]
     assert stored and all(h["status"] == "review" for h in stored)
 

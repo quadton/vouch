@@ -1,22 +1,29 @@
-# Vouch
+# CTA Verification (Vouch)
 
-Vouch is a privacy-first Discord verification bot. It keeps out alt accounts, VPNs, proxies and ban evaders. It was built as a safer, stronger alternative to Double Counter after the October 2026 breach.
+CTA Verification is a privacy-first Discord verification bot. It keeps out alt accounts, VPNs, proxies and ban evaders. It was built as a safer, stronger alternative to Double Counter after the October 2026 breach.
 
+- **Private verification links by design.** Links go only by DM or in an ephemeral Discord reply. The bot never posts a personal verification URL or token in a public channel. If DMs are closed, the member clicks **Verify** or runs `/vouch verify` for a private link.
+- **Immediate enforcement.** A confirmed VPN, proxy or Tor connection ends verification at once: the link is invalidated, the attempt is rejected, no hashes are saved, no role is granted, no review bypass exists and the decision cannot be appealed. Provider outages and uncertain results do not trigger this rule.
+- **CTA Verification profile cards.** Black-and-silver PNG cards built with Pillow (2x supersampled). Members see their own card; moderators get a separate private view with risk information. Cards never show raw network addresses, fingerprints or provider data.
+- **Structured logging.** Verification, security and admin events are stored in `log_events` and delivered to Discord with retries, category filters, duplicate prevention and configurable retention. Logging failures never crash verification.
 - **No raw IPs, emails or raw device fingerprints are stored.** Only salted HMAC-SHA256 hashes and coarse data (country, city, ASN, network flags).
 - **No analytics, no extra admin panels, no Redis.** One FastAPI web app, one bot process, one PostgreSQL database.
 - **Free by default.** Bundled Tor and hosting ranges plus free geo lookup. An IPQualityScore key is optional.
-- **Scores every check.** Every signal adds points. The total decides pass, moderator review or block. Every weight and threshold is configurable per server.
+- **Scores every check.** Every signal adds points. The total decides pass, moderator review or block. Every weight and threshold is configurable per server. Confirmed prohibited connections override the score.
 
 ## How it works
 
-1. A member joins. The bot gives no verified role. It sends a one-time verification link by DM (if DMs are open) and posts it in the verification channel.
-2. The member opens the link and signs in with Discord OAuth2 (`identify`). This proves the account owner. The page reads the member's real IP from the request.
-3. The page builds a browser fingerprint locally and posts it once with the browser timezone. The server hashes the IP, the /24 subnet and the fingerprint, runs the checks, builds a profile card and deletes the raw values.
-4. The score picks the outcome:
+1. A member joins. The bot gives no verified role. It sends a one-time verification link by DM. If DMs are closed, it posts a public notice with no URL. The member gets a private link from the **Verify** panel button or `/vouch verify`.
+2. The member opens the link and signs in with Discord OAuth2 (`identify`). This proves the account owner. The link is tied to that Discord user ID and works once. The page reads the member's real network address from the request.
+3. The page builds a browser fingerprint locally and posts it once with the browser timezone. The server hashes the network address, the /24 subnet and the fingerprint, runs the checks, builds a profile card and deletes the raw values.
+4. The result is decided:
+   - **Confirmed VPN, proxy or Tor**: rejected immediately. The token is invalidated, no hashes are stored, no role is granted, no retry page and no moderator-review bypass. A security log event is queued.
+   - **Minimum account age not met** (when configured): rejected immediately.
+   - **Exempt member**: approved automatically (confirmed prohibited connections are still rejected).
    - **0–24 pass**: the bot grants the verified role.
    - **25–54 review**: the account is held in the moderator queue.
-   - **55+ block**: blocked. If a VPN, proxy or Tor flag fired, the page shows "Turn off your VPN and try again" with a Retry button.
-5. Moderators approve (hashes whitelisted as verified) or confirm an alt (account banned, hashes moved to the banned list, linked accounts flagged, verified role removed from flagged accounts). Appeals let real people ask for a review. Every action goes to the audit log.
+   - **55+ block**: blocked.
+5. Moderators approve (hashes whitelisted as verified) or confirm an alt (account banned, hashes moved to the banned list, linked accounts flagged, verified role removed from flagged accounts). Appeals let real people ask for a review, except confirmed prohibited-connection rejections. Every action goes to the audit log and the structured log queue.
 
 ## Signals and default weights
 
@@ -55,8 +62,12 @@ vouch/
   intel/               IP providers: local fallback, optional IPQS, service chain
     data/              bundled hosting ranges, Tor exits, timezone map
   web/                 FastAPI app, routes, OAuth, templates, static files
-  bot/bot.py           Discord gateway process (links, role grants, bans, logs, cleanup)
+  card.py              CTA Verification PNG profile card renderer (user and moderator views)
+  logging_system.py    structured event catalog, scrubbing, Discord log embeds
+  assets/              bundled Roboto fonts for profile cards (Apache 2.0)
+  bot/bot.py           Discord gateway process (private links, grouped slash commands, role grants, bans, log delivery, cleanup)
 migrations/001_init.sql
+migrations/002_cta_upgrade.sql
 api/index.py           Vercel serverless entry
 run_web.py             local web server entry
 scripts/update_intel.py  refresh bundled Tor / hosting / timezone data
@@ -76,7 +87,7 @@ tests/                 scoring, crypto and verify-flow tests
 
 1. Create a Supabase project. Copy the PostgreSQL connection string.
 2. Set `DATABASE_URL`. Use the session/direct URL for the bot and web server. For Vercel serverless, use the pooled transaction URL.
-3. Migrations run automatically on bot start (`Repository.run_migrations`). To apply by hand, run `migrations/001_init.sql` in the Supabase SQL editor.
+3. Migrations run automatically on bot start (`Repository.run_migrations`). To apply by hand, run `migrations/001_init.sql` and then `migrations/002_cta_upgrade.sql` in the Supabase SQL editor.
 
 ### 3. Environment
 
@@ -113,9 +124,22 @@ For local OAuth, set `OAUTH_REDIRECT_URL=http://localhost:8000/auth/callback` an
 
 ### 6. Set up the server
 
-In Discord, run `/vouch setup role:@Verified channel:#verify [logs:#vouch-logs]`. You can also set IDs in the dashboard under Settings.
+In Discord, run `/vouch verification setup role:@Verified channel:#verify [logs:#vouch-logs]`. Then run `/vouch verification panel` in your verification channel, and `/vouch verification test` to check roles, channels and logging. You can also set IDs in the dashboard under Settings.
 
-Commands: `/vouch setup`, `/vouch status`, `/vouch link @member` (new one-time link), `/vouch panel` (posts a verification message with a persistent **Verify** button in the current channel).
+Commands are grouped under `/vouch`. `/vouch help` lists everything in Discord. The bot needs the **Message Content** intent off and **Server Members Intent** on, as before. Profile card rendering uses the bundled Roboto font files in `vouch/assets/` (Apache 2.0).
+
+| Group | Commands |
+|---|---|
+| `/vouch` | `verify` (your private link), `help` |
+| `/vouch verification` | `setup`, `panel`, `link`, `requirements`, `stats`, `attempts`, `test` |
+| `/vouch security` | `overview`, `age`, `detection`, `events`, `blocklist`, `block-add`, `block-remove`, `exempt-list`, `exempt-add`, `exempt-remove` |
+| `/vouch logging` | `channel`, `categories`, `retention`, `test`, `events` |
+| `/vouch config` | `view`, `set`, `reset`, `export`, `import`, `history` |
+| `/vouch profile` | `view`, `status`, `history`, `inspect` |
+
+Administrator commands require **Manage Server** and reply ephemerally. Destructive actions (reset, remove block, remove exemption, import) ask for confirmation first. Autocomplete helps with config keys, log categories and blocked user IDs. Member commands work across multiple servers and are scoped to the server where you run them.
+
+`/vouch profile view` shows your own private PNG card. `/vouch profile inspect` is moderator-only and shows a private moderator view. `/vouch profile status` and `/vouch profile history` show only your own records unless a moderator asks for another member.
 
 ## Deployment
 
@@ -164,7 +188,17 @@ python scripts/update_intel.py
 
 Open `/dashboard` and sign in with Discord. The dashboard shows servers where you have **Manage Server** and where Vouch is configured. Superadmins in `SUPERADMIN_IDS` see every server.
 
-Tabs: Overview, Review queue (profile cards, Approve, Confirm alt), Flagged, Appeals, Banned list, Settings (role, channels, thresholds, weights, retention), Audit log. `/security` lists exactly what Vouch collects and why. `/privacy` holds the privacy policy draft for server owners.
+Tabs: Overview, Review queue (profile cards, Approve, Confirm alt), Flagged, Appeals, Banned list, Settings (role, channels, thresholds, weights, retention, minimum account age, log categories and log retention), Audit log. `/security` lists exactly what CTA Verification collects and why. `/privacy` holds the privacy policy draft for server owners.
+
+## Structured logging
+
+Events are written to `log_events` (deduplicated by key) and delivered by the bot to the configured log channel. Every event embed includes the event type, user, timestamp, server, decision, detection category, risk level and responsible moderator when relevant. Sensitive keys (`raw_ip`, `ip_address`, `fingerprint`, `token`, `secret`, `password`, `api_key`, `credential`) are stripped before storage or delivery.
+
+- **Verification events:** started, completed, rejected, expired, retried, failed.
+- **Security events:** VPN, proxy, Tor, suspicious hosting, suspicious account, account-age restriction, duplicate account, device match, repeated attempts, potential abuse.
+- **Admin events:** configuration changed, panel created, roles changed, logging changed, security settings changed, moderator action, exemption created or removed.
+
+Delivery retries with increasing delay (15s, 30s, 60s, ... up to 5 attempts). A disabled category is marked delivered without sending. A missing channel or Discord error never affects verification. Retention is set per server with `/vouch logging retention` (default 30 days). Logging configuration is in `migrations/002_cta_upgrade.sql` and applies automatically on bot start.
 
 JSON API (moderator session, writes need `X-CSRF-Token`): `/api/health`, `/api/guilds`, `/api/guilds/{id}/queue`, `/api/guilds/{id}/settings` (GET/PUT), `/api/guilds/{id}/audit`, `/api/guilds/{id}/banned`, `/api/guilds/{id}/appeals`, `POST /api/guilds/{id}/queue/{vid}/approve`, `POST /api/guilds/{id}/queue/{vid}/confirm-alt`, `POST /api/guilds/{id}/appeals/{aid}/approve|deny`.
 

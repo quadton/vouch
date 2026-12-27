@@ -34,6 +34,8 @@ class FakeRepo:
         self.flags: list[dict[str, Any]] = []
         self.appeals: dict[str, dict[str, Any]] = {}
         self.audit: list[dict[str, Any]] = []
+        self.exemptions: dict[tuple[int, int], dict[str, Any]] = {}
+        self.log_events: list[dict[str, Any]] = []
         self._appeal_seq = 0
 
     # ---- guilds
@@ -51,6 +53,10 @@ class FakeRepo:
                 "weights": {},
                 "hash_retention_days": int(defaults.get("hash_retention_days", 90)),
                 "review_retention_days": int(defaults.get("review_retention_days", 30)),
+                "log_categories": {"verification": True, "security": True, "admin": True},
+                "log_retention_days": 30,
+                "min_account_age_days": 0,
+                "security_settings": {},
                 "created_at": _now(),
                 "updated_at": _now(),
             }
@@ -99,6 +105,15 @@ class FakeRepo:
         t["used_at"] = now
         return True
 
+    async def invalidate_tokens_for_user(self, guild_id: int, discord_id: int, now: dt.datetime | None = None) -> None:
+        now = now or _now()
+        for t in self.tokens.values():
+            if t["guild_id"] == guild_id and t["discord_id"] == discord_id and t["used_at"] is None:
+                t["used_at"] = now
+
+    async def count_tokens_for_user(self, guild_id: int, discord_id: int, since: dt.datetime) -> int:
+        return sum(1 for t in self.tokens.values() if t["guild_id"] == guild_id and t["discord_id"] == discord_id and t["created_at"] >= since)
+
     # ---- verifications
     async def create_verification(self, guild_id: int, discord_id: int, username: str, display_name: str, invite_code: str | None, join_method: str, token_hash: str | None, review_retention_days: int) -> dict[str, Any]:
         vid = str(uuid.uuid4())
@@ -132,6 +147,8 @@ class FakeRepo:
             "log_posted_at": None,
             "coarse_expires_at": now + dt.timedelta(days=review_retention_days),
             "expires_at": now + dt.timedelta(days=review_retention_days),
+            "rejection_code": "",
+            "enforced": False,
         }
         self.verifications[vid] = row
         return copy.deepcopy(row)
@@ -507,6 +524,94 @@ class FakeRepo:
         v = self.verifications.get(str(verification_id))
         if v:
             v["role_applied_at"] = _now()
+
+    async def mark_log_posted(self, verification_id: Any) -> None:
+        v = self.verifications.get(str(verification_id))
+        if v:
+            v["log_posted_at"] = _now()
+
+    async def add_exemption(self, guild_id: int, discord_id: int, username: str, reason: str, created_by: int | None, expires_at: dt.datetime | None = None) -> dict[str, Any]:
+        row = {
+            "guild_id": guild_id,
+            "discord_id": discord_id,
+            "username": username,
+            "reason": reason,
+            "created_by": created_by,
+            "created_at": _now(),
+            "expires_at": expires_at,
+        }
+        self.exemptions[(guild_id, discord_id)] = row
+        return copy.deepcopy(row)
+
+    async def remove_exemption(self, guild_id: int, discord_id: int) -> bool:
+        return self.exemptions.pop((guild_id, discord_id), None) is not None
+
+    async def list_exemptions(self, guild_id: int, limit: int = 200) -> list[dict[str, Any]]:
+        rows = [copy.deepcopy(e) for e in self.exemptions.values() if e["guild_id"] == guild_id]
+        return rows[:limit]
+
+    async def is_exempt(self, guild_id: int, discord_id: int) -> bool:
+        e = self.exemptions.get((guild_id, discord_id))
+        if not e:
+            return False
+        return e["expires_at"] is None or e["expires_at"] > _now()
+
+    async def enqueue_log_event(self, guild_id: int, category: str, event_type: str, dedupe_key: str | None = None, payload: dict[str, Any] | None = None) -> int | None:
+        if dedupe_key and any(e["guild_id"] == guild_id and e.get("dedupe_key") == dedupe_key for e in self.log_events):
+            return None
+        row = {
+            "id": len(self.log_events) + 1,
+            "guild_id": guild_id,
+            "category": category,
+            "event_type": event_type,
+            "dedupe_key": dedupe_key,
+            "payload": copy.deepcopy(payload or {}),
+            "channel_id": None,
+            "attempts": 0,
+            "max_attempts": 5,
+            "next_attempt_at": _now(),
+            "delivered_at": None,
+            "last_error": "",
+            "created_at": _now(),
+        }
+        self.log_events.append(row)
+        return row["id"]
+
+    async def pending_log_events(self, limit: int = 50) -> list[dict[str, Any]]:
+        out = []
+        for e in self.log_events:
+            if e["delivered_at"] is None and e["attempts"] < e["max_attempts"]:
+                g = self.guilds.get(e["guild_id"], {})
+                row = copy.deepcopy(e)
+                row["log_channel_id"] = g.get("log_channel_id")
+                row["log_categories"] = copy.deepcopy(g.get("log_categories") or {})
+                row["guild_name"] = g.get("name", "")
+                out.append(row)
+        return out[:limit]
+
+    async def mark_log_event_delivered(self, event_id: int, channel_id: int | None) -> None:
+        for e in self.log_events:
+            if e["id"] == event_id:
+                e["delivered_at"] = _now()
+                e["channel_id"] = channel_id or e.get("channel_id")
+
+    async def mark_log_event_retry(self, event_id: int, error: str, delay_seconds: int) -> None:
+        for e in self.log_events:
+            if e["id"] == event_id:
+                e["attempts"] += 1
+                e["last_error"] = error[:300]
+
+    async def list_log_events(self, guild_id: int, category: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        rows = [copy.deepcopy(e) for e in self.log_events if e["guild_id"] == guild_id and (not category or e["category"] == category)]
+        rows.sort(key=lambda r: r["id"], reverse=True)
+        return rows[:limit]
+
+    async def count_log_events_by_type(self, guild_id: int, since: dt.datetime | None = None) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for e in self.log_events:
+            if e["guild_id"] == guild_id and (since is None or e["created_at"] >= since):
+                out[e["event_type"]] = out.get(e["event_type"], 0) + 1
+        return out
 
     async def cleanup(self, now: dt.datetime | None = None) -> dict[str, int]:
         now = now or _now()

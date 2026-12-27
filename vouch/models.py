@@ -11,7 +11,7 @@ STATUS_VERIFYING = "verifying"        # OAuth done, waiting for the check reques
 STATUS_APPROVED = "approved"          # passed or mod-approved
 STATUS_REVIEW = "review"              # held for a moderator
 STATUS_BLOCKED = "blocked"            # blocked (not retryable)
-STATUS_RETRY = "retry"                # blocked by VPN/proxy/Tor, member can retry
+STATUS_RETRY = "retry"                # legacy status; prohibited connections are now rejected immediately
 STATUS_BANNED = "banned"              # mod confirmed alt
 STATUS_EXPIRED = "expired"            # token or review card expired
 
@@ -58,6 +58,10 @@ class ProfileCard:
     review_reason: str = ""
     checked_at: str = ""
     flags_note: str = ""
+    guild_name: str = ""
+    rejection_code: str = ""
+    enforced: bool = False
+    security_status: str = "pending"              # clean | review | blocked | restricted | verified
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -82,6 +86,10 @@ class ProfileCard:
             "review_reason": self.review_reason,
             "checked_at": self.checked_at,
             "flags_note": self.flags_note,
+            "guild_name": self.guild_name,
+            "rejection_code": self.rejection_code,
+            "enforced": self.enforced,
+            "security_status": self.security_status,
         }
 
     @classmethod

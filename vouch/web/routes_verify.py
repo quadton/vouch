@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from ..crypto import new_token, normalize_ip, token_hash
+from ..logging_system import emit_event
 from ..models import (
     STATUS_APPROVED,
     STATUS_BANNED,
@@ -19,7 +20,7 @@ from ..models import (
     STATUS_REVIEW,
     STATUS_VERIFYING,
 )
-from ..verify_service import CheckInput, perform_check
+from ..verify_service import USER_MESSAGES, CheckInput, perform_check
 from .deps import (
     STATE_COOKIE,
     STATE_TTL,
@@ -217,6 +218,12 @@ async def auth_callback(request: Request, code: str | None = None, state: str | 
             token_hash=t_hash,
             review_retention_days=int(guild.get("review_retention_days", 30)),
         )
+        await emit_event(
+            repo, guild_id, "verification.started",
+            dedupe_key=f"verification:{verification['id']}:started",
+            user_id=int(user.id), username=user.username, decision="started", risk="unknown",
+            detection="token_accepted", summary="Member opened a private verification link",
+        )
         response = RedirectResponse(url="/verify/check", status_code=303)
         set_pending(request, response, {"vid": str(verification["id"]), "guild_id": int(guild_id), "uid": int(user.id)})
     elif flow == "appeal":
@@ -294,31 +301,49 @@ async def api_verify_check(request: Request, body: CheckRequest):
         from ..models import ProfileCard
 
         card = ProfileCard.from_dict(verification.get("card") or {}).to_dict()
+        rejection_code = verification.get("rejection_code") or card.get("rejection_code") or ""
+        if status == STATUS_APPROVED:
+            reason_code = "approved"
+        elif status == STATUS_REVIEW:
+            reason_code = "review"
+        elif rejection_code in ("prohibited_connection", "account_age"):
+            reason_code = rejection_code
+        else:
+            reason_code = "blocked"
         return JSONResponse(
             {
                 "verification_id": str(verification["id"]),
                 "status": status,
                 "verdict": verification.get("verdict") or "block",
                 "points": int(verification.get("points") or 0),
-                "clean_pct": int(verification.get("clean_pct") or 0),
+                "clean_pct": int(verification.get("clean_pct") or 100),
                 "retryable": False,
+                "reason_code": reason_code,
+                "message": USER_MESSAGES.get(reason_code, USER_MESSAGES["blocked"]),
+                "enforced": bool(verification.get("enforced") or card.get("enforced")),
                 "checks": [
                     {"key": s.get("key"), "label": s.get("label"), "points": s.get("points")}
                     for s in card.get("signals", [])
                 ],
             }
         )
-    if status not in (STATUS_VERIFYING, STATUS_RETRY, "pending"):
+    if status not in (STATUS_VERIFYING, "pending"):
         raise HTTPException(status_code=409, detail="This verification is no longer active. Ask a moderator for a new link.")
 
     if int(verification.get("attempts") or 0) >= 10:
+        await emit_event(
+            repo, int(verification["guild_id"]), "security.potential_abuse",
+            dedupe_key=f"verification:{verification['id']}:abuse_limit",
+            user_id=int(verification["discord_id"]), username=verification.get("username") or "",
+            decision="rate_limited", risk="high", detection="attempt_limit", summary="Member reached the attempt limit",
+        )
         raise HTTPException(status_code=429, detail="Too many attempts. Ask a moderator for help.")
 
     raw_ip = client_ip(request)
     try:
         normalize_ip(raw_ip)
     except ValueError:
-        raise HTTPException(status_code=400, detail="Could not read your IP address.")
+        raise HTTPException(status_code=400, detail="We could not read your network connection. Please try again later.")
 
     user = {
         "id": int(session["uid"]),
@@ -326,15 +351,25 @@ async def api_verify_check(request: Request, body: CheckRequest):
         "global_name": session.get("gname") or "",
         "avatar": session.get("avatar") or None,
     }
-    outcome = await perform_check(
-        repo=repo,
-        settings=request.app.state.settings,
-        intel=request.app.state.intel,
-        verification=verification,
-        guild=guild,
-        user=user,
-        inp=CheckInput(raw_ip=raw_ip, fingerprint=body.fingerprint or "", browser_timezone=body.timezone),
-    )
+    try:
+        outcome = await perform_check(
+            repo=repo,
+            settings=request.app.state.settings,
+            intel=request.app.state.intel,
+            verification=verification,
+            guild=guild,
+            user=user,
+            inp=CheckInput(raw_ip=raw_ip, fingerprint=body.fingerprint or "", browser_timezone=body.timezone),
+        )
+    except Exception:
+        await emit_event(
+            repo, int(verification["guild_id"]), "verification.failed",
+            dedupe_key=f"verification:{verification['id']}:failed:{int(verification.get('attempts') or 0) + 1}",
+            user_id=int(session["uid"]), username=session.get("uname") or "",
+            decision="failed", risk="unknown", detection="internal_error",
+            summary="The verification check could not finish. The member can try again.",
+        )
+        raise
     return JSONResponse(outcome.public_payload())
 
 
@@ -411,6 +446,16 @@ async def appeal_submit(request: Request):
     for row in rows:
         if int(row["guild_id"]) == guild_id:
             verification_id = row["id"]
+            if row.get("rejection_code") == "prohibited_connection":
+                return render(
+                    request,
+                    "error.html",
+                    {
+                        "title": "Verification could not continue",
+                        "message": "A confirmed unsupported network connection ended this verification. Disconnect from VPN, proxy or Tor services and ask a moderator for a new private link. This decision cannot be appealed.",
+                    },
+                    status_code=403,
+                )
             break
     appeal = await repo.create_appeal(
         guild_id=guild_id,

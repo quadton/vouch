@@ -1,9 +1,9 @@
 {% extends "base.html" %}
-{% block title %}What Vouch collects · Vouch{% endblock %}
+{% block title %}What CTA Verification collects · CTA Verification{% endblock %}
 {% block content %}
 <p class="eyebrow">Privacy by design</p>
-<h1>What Vouch collects and why</h1>
-<p class="lede">Vouch was built after the Double Counter breach. It collects the minimum needed to catch alts and VPNs, and keeps no raw IP, no email and no raw device fingerprint.</p>
+<h1>What CTA Verification collects and why</h1>
+<p class="lede">CTA Verification collects the minimum needed to catch duplicate accounts and unsupported connections. It keeps no raw network address, no email and no raw device fingerprint.</p>
 
 <section class="card">
   <h2>Collected during verification</h2>
@@ -11,11 +11,11 @@
     <table>
       <thead><tr><th>Data</th><th>Form stored</th><th>Why</th><th>Kept for</th></tr></thead>
       <tbody>
-        <tr><td>IP address</td><td>Salted HMAC-SHA256 hash only. The raw IP exists in memory for one check, then is deleted.</td><td>Match banned alts and verified members. Detect many accounts from one IP. VPN, proxy, Tor and hosting checks.</td><td>Hash: 90 days (configurable). Raw: never stored.</td></tr>
-        <tr><td>/24 subnet (IPv4) or /64 (IPv6)</td><td>Salted HMAC-SHA256 hash only.</td><td>Match banned alts from the same subnet.</td><td>90 days (configurable).</td></tr>
-        <tr><td>Browser fingerprint (user agent, screen, timezone offset, hardware, canvas and WebGL signature)</td><td>Salted HMAC-SHA256 hash only. The raw fingerprint is never stored.</td><td>Match banned alts and verified members by device.</td><td>90 days (configurable).</td></tr>
-        <tr><td>Country, city, ASN, organization, network flags (VPN, proxy, Tor, hosting)</td><td>Plain coarse data on the profile card.</td><td>Show moderators where the connection comes from and why a signal fired.</td><td>30 days (review card retention), then deleted.</td></tr>
-        <tr><td>Browser timezone</td><td>Used for the mismatch check only. Not saved as a field; only the resulting signal is saved.</td><td>Flag timezone and IP country mismatch.</td><td>Not stored.</td></tr>
+        <tr><td>Network address</td><td>Salted HMAC-SHA256 hash only. The raw value exists in memory for one check, then is deleted.</td><td>Match banned alt accounts and verified members. Detect many accounts from one network. Check for VPN, proxy, Tor and hosting connections.</td><td>Hash: 90 days (configurable). Raw: never stored.</td></tr>
+        <tr><td>Network range (/24 for IPv4, /64 for IPv6)</td><td>Salted HMAC-SHA256 hash only.</td><td>Match banned alt accounts from the same network range.</td><td>90 days (configurable).</td></tr>
+        <tr><td>Browser fingerprint (user agent, screen, timezone offset, hardware, canvas and WebGL signature)</td><td>Salted HMAC-SHA256 hash only. The raw fingerprint is never stored.</td><td>Match banned alt accounts and verified members by device.</td><td>90 days (configurable).</td></tr>
+        <tr><td>Country, city, network name and connection category (VPN, proxy, Tor, hosting)</td><td>Coarse data for moderators only.</td><td>Show moderators why a signal fired. Public profile cards never show it.</td><td>30 days (review card retention), then deleted.</td></tr>
+        <tr><td>Browser timezone</td><td>Used for the mismatch check only. Not saved as a field; only the resulting signal is saved.</td><td>Flag a timezone and connection location mismatch.</td><td>Not stored.</td></tr>
         <tr><td>Discord ID, username, display name, avatar status, account age</td><td>Plain data.</td><td>Build the profile card, grant the role, keep the audit log.</td><td>Audit log.</td></tr>
         <tr><td>Invite code and join method</td><td>Plain data.</td><td>Detect join bursts from one invite.</td><td>With the verification record.</td></tr>
       </tbody>
@@ -27,7 +27,7 @@
   <h2>Never collected</h2>
   <ul class="plain-list">
     <li>Email addresses. Discord OAuth2 with the <code>identify</code> scope does not share an email.</li>
-    <li>Raw IP addresses. They are hashed at the top of the check and never written to the database, logs or audit trail.</li>
+    <li>Raw network addresses. They are hashed at the top of the check and never written to the database, logs or audit trail.</li>
     <li>Raw device fingerprints.</li>
     <li>Message content, friend lists, server lists (except servers you manage when you open the moderator dashboard), or payment data.</li>
     <li>Any analytics, advertising trackers, or third-party scripts on the verify page.</li>
@@ -38,16 +38,16 @@
   <h2>Processing and third parties</h2>
   <ul class="plain-list">
     <li><strong>Discord</strong> — OAuth2 sign-in (<code>identify</code>; <code>guilds</code> only for moderators) and the bot gateway.</li>
-    <li><strong>ip-api.com</strong> — free lookup of country, city, ASN, proxy and hosting flags. It sees the IP during the lookup. Disable it with <code>ENABLE_FREE_GEO_LOOKUP=false</code>.</li>
-    <li><strong>IPQualityScore</strong> — optional, only if the owner sets <code>IPQS_API_KEY</code>, for VPN and proxy flags.</li>
+    <li><strong>Connection lookup provider</strong> — a free lookup returns coarse country, city, network name and connection category. It sees the network address during the lookup. Server owners can turn it off.</li>
+    <li><strong>Optional premium lookup provider</strong> — only if the server owner configures a key, for stronger VPN and proxy detection.</li>
     <li><strong>Supabase</strong> — PostgreSQL database. Only hashes and coarse data are stored.</li>
-    <li>Vouch uses no other services and runs no analytics.</li>
+    <li>CTA Verification uses no other services and runs no analytics.</li>
   </ul>
 </section>
 
 <section class="card">
   <h2>Your choices</h2>
-  <p>You can appeal a block or a hold from the link on the result page. A moderator decides. To ask for your hashes to be deleted early, contact the moderators of the server.</p>
+  <p>You can appeal a hold or a block from the result page. Confirmed VPN, proxy and Tor rejections end verification immediately and cannot be appealed. Ask a moderator for a new private link after you change your connection.</p>
   <p class="muted small">Server owners: see the <a href="/privacy">privacy policy draft</a> for a ready-to-use text.</p>
 </section>
 {% endblock %}

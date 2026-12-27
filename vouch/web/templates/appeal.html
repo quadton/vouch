@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Appeal a verification · Vouch{% endblock %}
+{% block title %}Appeal a verification · CTA Verification{% endblock %}
 {% block content %}
 <section class="card narrow">
   <p class="eyebrow">Appeal</p>
@@ -23,7 +23,7 @@
       <input type="hidden" name="guild_id" value="{{ guild_id }}">
       <label for="message">Why should a moderator approve you?</label>
       <textarea id="message" name="message" rows="6" minlength="10" maxlength="2000" required
-                placeholder="Tell the moderators who you are. For example: I turned off my VPN and tried again, or I share a home with another member."></textarea>
+                placeholder="Tell the moderators who you are. For example: I share a home with another member, or my account was held by mistake."></textarea>
       <button class="button" type="submit">Send appeal</button>
     </form>
   {% else %}

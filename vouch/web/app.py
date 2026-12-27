@@ -94,7 +94,7 @@ def create_app(
                 await app.state.intel.close()
 
     app = FastAPI(
-        title="Vouch",
+        title="CTA Verification",
         version=__version__,
         docs_url=None,
         redoc_url=None,
