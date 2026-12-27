@@ -115,7 +115,7 @@ For local OAuth, set `OAUTH_REDIRECT_URL=http://localhost:8000/auth/callback` an
 
 In Discord, run `/vouch setup role:@Verified channel:#verify [logs:#vouch-logs]`. You can also set IDs in the dashboard under Settings.
 
-Commands: `/vouch setup`, `/vouch status`, `/vouch link @member` (new one-time link).
+Commands: `/vouch setup`, `/vouch status`, `/vouch link @member` (new one-time link), `/vouch panel` (posts a verification message with a persistent **Verify** button in the current channel).
 
 ## Deployment
 

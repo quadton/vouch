@@ -33,6 +33,125 @@ log = logging.getLogger("vouch.bot")
 
 POLL_SECONDS = 10
 CLEANUP_SECONDS = 15 * 60
+VERIFY_PANEL_CUSTOM_ID = "vouch:verify_panel"
+
+
+async def issue_verify_link(
+    settings: Settings,
+    repo: Repository,
+    guild: discord.Guild,
+    member: discord.abc.User,
+    invite_code: str | None,
+    join_method: str,
+    notify: bool = True,
+) -> str:
+    """Create a one-time verification link and optionally DM/post it."""
+    raw_token = new_token()
+    t_hash = token_hash(settings.session_secret, raw_token)
+    now = dt.datetime.now(dt.timezone.utc)
+    await repo.create_token(
+        token_hash=t_hash,
+        guild_id=guild.id,
+        discord_id=int(member.id),
+        invite_code=invite_code,
+        join_method=join_method,
+        expires_at=now + dt.timedelta(minutes=settings.token_ttl_minutes),
+    )
+    link = f"{settings.public_base_url}/verify/{guild.id}/{raw_token}"
+    if not notify:
+        return link
+
+    embed = discord.Embed(
+        title=f"Verify to enter {guild.name}",
+        description=(
+            "Vouch keeps new members on hold until they verify.\n\n"
+            f"Open this one-time link and sign in with Discord:\n{link}\n\n"
+            "The link is tied to your account. It expires in "
+            f"{settings.token_ttl_minutes // 60} hours."
+        ),
+        color=0x1F6FEB,
+    )
+    embed.set_footer(text="Vouch never stores your raw IP or email.")
+    try:
+        await member.send(embed=embed)
+    except Exception:
+        pass  # DMs closed; the channel message below is the fallback
+
+    channel = None
+    guild_row = await repo.get_guild(guild.id)
+    if guild_row and guild_row.get("verification_channel_id"):
+        channel = guild.get_channel(int(guild_row["verification_channel_id"]))
+    if channel is not None and isinstance(channel, discord.TextChannel):
+        try:
+            await channel.send(
+                f"{member.mention} please verify to get access: {link}",
+                allowed_mentions=discord.AllowedMentions(users=[member], everyone=False, roles=False),
+            )
+        except Exception:
+            log.exception("Could not post verification link in channel for guild %s", guild.id)
+    return link
+
+
+def build_panel_embed(guild_name: str) -> discord.Embed:
+    embed = discord.Embed(
+        title="Verification required",
+        description=(
+            f"To get access to **{guild_name}**, click the **Verify** button below.\n\n"
+            "You will get a one-time link to sign in with Discord. "
+            "Vouch checks new accounts for alts and VPNs, then gives you the verified role."
+        ),
+        color=0x1F6FEB,
+    )
+    embed.set_footer(text="Vouch never stores your raw IP or email.")
+    return embed
+
+
+class VerifyPanelView(discord.ui.View):
+    """Persistent Verify button; registered in VouchBot.setup_hook."""
+
+    def __init__(self, settings: Settings, repo: Repository) -> None:
+        super().__init__(timeout=None)
+        self.settings = settings
+        self.repo = repo
+
+    @discord.ui.button(
+        label="Verify",
+        style=discord.ButtonStyle.success,
+        custom_id=VERIFY_PANEL_CUSTOM_ID,
+    )
+    async def verify_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        guild = interaction.guild
+        member = interaction.user
+        if guild is None or not isinstance(member, discord.Member):
+            await interaction.response.send_message("Use this button inside a server.", ephemeral=True)
+            return
+        guild_row = await self.repo.get_guild(guild.id)
+        if not guild_row or not guild_row.get("verified_role_id"):
+            await interaction.response.send_message(
+                "Vouch is not set up here yet. Ask a moderator to run /vouch setup.",
+                ephemeral=True,
+            )
+            return
+        verified_role_id = int(guild_row["verified_role_id"])
+        if any(getattr(role, "id", None) == verified_role_id for role in member.roles):
+            await interaction.response.send_message("You are already verified.", ephemeral=True)
+            return
+        link = await issue_verify_link(
+            self.settings,
+            self.repo,
+            guild,
+            member,
+            None,
+            "panel",
+            notify=False,
+        )
+        hours = max(1, self.settings.token_ttl_minutes // 60)
+        await interaction.response.send_message(
+            "Open this one-time link and sign in with Discord to verify:\n"
+            f"{link}\n\n"
+            f"The link is tied to your account and expires in {hours} hours.",
+            ephemeral=True,
+        )
 
 
 def build_card_embed(card: dict) -> discord.Embed:
@@ -93,6 +212,8 @@ class VouchBot(commands.Bot):
     # ------------------------------------------------------------------ setup
     async def setup_hook(self) -> None:
         self.tree.add_command(vouch_group)
+        # Register before connecting so the Verify button works after a restart.
+        self.add_view(VerifyPanelView(self.settings, self.repo))
         try:
             await self.tree.sync()
         except Exception:
@@ -179,50 +300,15 @@ class VouchBot(commands.Bot):
         join_method: str,
         notify: bool = True,
     ) -> str:
-        raw_token = new_token()
-        t_hash = token_hash(self.settings.session_secret, raw_token)
-        now = dt.datetime.now(dt.timezone.utc)
-        await self.repo.create_token(
-            token_hash=t_hash,
-            guild_id=guild.id,
-            discord_id=int(member.id),
-            invite_code=invite_code,
-            join_method=join_method,
-            expires_at=now + dt.timedelta(minutes=self.settings.token_ttl_minutes),
+        return await issue_verify_link(
+            self.settings,
+            self.repo,
+            guild,
+            member,
+            invite_code,
+            join_method,
+            notify=notify,
         )
-        link = f"{self.settings.public_base_url}/verify/{guild.id}/{raw_token}"
-        if not notify:
-            return link
-
-        embed = discord.Embed(
-            title=f"Verify to enter {guild.name}",
-            description=(
-                "Vouch keeps new members on hold until they verify.\n\n"
-                f"Open this one-time link and sign in with Discord:\n{link}\n\n"
-                "The link is tied to your account. It expires in "
-                f"{self.settings.token_ttl_minutes // 60} hours."
-            ),
-            color=0x1F6FEB,
-        )
-        embed.set_footer(text="Vouch never stores your raw IP or email.")
-        try:
-            await member.send(embed=embed)
-        except Exception:
-            pass  # DMs closed; the channel message below is the fallback
-
-        channel = None
-        guild_row = await self.repo.get_guild(guild.id)
-        if guild_row and guild_row.get("verification_channel_id"):
-            channel = guild.get_channel(int(guild_row["verification_channel_id"]))
-        if channel is not None and isinstance(channel, discord.TextChannel):
-            try:
-                await channel.send(
-                    f"{member.mention} please verify to get access: {link}",
-                    allowed_mentions=discord.AllowedMentions(users=[member], everyone=False, roles=False),
-                )
-            except Exception:
-                log.exception("Could not post verification link in channel for guild %s", guild.id)
-        return link
 
     # ------------------------------------------------- decision work (polling)
     @tasks.loop(seconds=POLL_SECONDS)
@@ -448,6 +534,32 @@ async def vouch_link(interaction: discord.Interaction, member: discord.Member):
     await interaction.response.defer(ephemeral=True)
     link = await bot.issue_link(guild, member, None, "mod_link", notify=True)
     await interaction.followup.send(f"New link sent to {member.mention} by DM and posted in the verify channel.", ephemeral=True)
+
+
+@vouch_group.command(name="panel", description="Post a verification panel with a Verify button in this channel")
+@app_commands.default_permissions(manage_guild=True)
+async def vouch_panel(interaction: discord.Interaction):
+    guild = await _require_manage(interaction)
+    if guild is None:
+        return
+    bot: VouchBot = interaction.client  # type: ignore[assignment]
+    row = await bot.repo.get_guild(guild.id)
+    if not row or not row.get("verified_role_id"):
+        await interaction.response.send_message("Run /vouch setup first.", ephemeral=True)
+        return
+    channel = interaction.channel
+    if channel is None or not callable(getattr(channel, "send", None)):
+        await interaction.response.send_message("Use this command in a text channel.", ephemeral=True)
+        return
+    embed = build_panel_embed(guild.name)
+    view = VerifyPanelView(bot.settings, bot.repo)
+    try:
+        await channel.send(embed=embed, view=view)
+    except discord.HTTPException:
+        log.exception("Could not post verification panel in guild %s", guild.id)
+        await interaction.response.send_message("Could not post the panel in this channel.", ephemeral=True)
+        return
+    await interaction.response.send_message("Verification panel posted.", ephemeral=True)
 
 
 # ---------------------------------------------------------------------------
