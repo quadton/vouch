@@ -168,14 +168,6 @@ def build_card_embed(card: dict) -> discord.Embed:
     if card.get("invite_code"):
         join += f" (`{card.get('invite_code')}`)"
     embed.add_field(name="Join", value=join, inline=True)
-    loc = card.get("ip_country") or "unknown"
-    if card.get("ip_city"):
-        loc += f", {card.get('ip_city')}"
-    embed.add_field(name="IP location", value=loc, inline=True)
-    flags = card.get("ip_flags") or []
-    embed.add_field(name="IP flags", value=", ".join(flags) if flags else "none", inline=True)
-    if card.get("ip_asn") or card.get("ip_organization"):
-        embed.add_field(name="Network", value=str(card.get("ip_asn") or card.get("ip_organization"))[:1024], inline=False)
 
     signals = card.get("signals") or []
     if signals:

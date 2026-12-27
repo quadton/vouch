@@ -23,14 +23,6 @@
       <dt>Account age</dt><dd>{{ '%.1f'|format(card.account_age_days or 0) }} days{% if card.account_created_at %} (created {{ card.account_created_at[:10] }}){% endif %}</dd>
       <dt>Avatar</dt><dd>{{ card.avatar_status or 'unknown' }}</dd>
       <dt>Join method</dt><dd>{{ card.join_method or item.join_method or 'unknown' }}{% if card.invite_code or item.invite_code %} · invite <span class="mono">{{ card.invite_code or item.invite_code }}</span>{% endif %}</dd>
-      <dt>IP location</dt><dd>{{ card.ip_country or 'unknown' }}{% if card.ip_city %}, {{ card.ip_city }}{% endif %}</dd>
-      <dt>Network</dt><dd>{{ card.ip_asn or card.ip_organization or 'unknown' }}{% if card.ip_organization and card.ip_asn %} · {{ card.ip_organization }}{% endif %}</dd>
-      <dt>IP flags</dt>
-      <dd>
-        {% if card.ip_flags %}
-          {% for flag in card.ip_flags %}<span class="badge flag">{{ flag }}</span> {% endfor %}
-        {% else %}none{% endif %}
-      </dd>
     </dl>
   </div>
 
