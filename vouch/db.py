@@ -358,36 +358,42 @@ class Repository:
         discord_id: int,
         discord_name: str,
         verification_id: Any,
-        hashes: dict[str, str],
+        hashes: dict[str, Any],
         status: str,
         expires_at: dt.datetime,
     ) -> None:
+        """Store hashes. A kind may map to one hash or a list (for example the
+        legacy and the stable device fingerprints)."""
         vid = _as_uuid(verification_id)
         async with self.pool.acquire() as conn:
             for kind in (HASH_KIND_IP, HASH_KIND_SUBNET, HASH_KIND_FINGERPRINT):
                 value = hashes.get(kind)
                 if not value:
                     continue
-                await conn.execute(
-                    """
-                    insert into identity_hashes
-                        (guild_id, discord_id, discord_name, kind, hash, status, verification_id, expires_at)
-                    values ($1, $2, $3, $4, $5, $6, $7, $8)
-                    on conflict (guild_id, kind, hash, discord_id) do update
-                    set status = excluded.status,
-                        discord_name = excluded.discord_name,
-                        verification_id = excluded.verification_id,
-                        expires_at = greatest(identity_hashes.expires_at, excluded.expires_at)
-                    """,
-                    guild_id,
-                    discord_id,
-                    discord_name,
-                    kind,
-                    value,
-                    status,
-                    vid,
-                    expires_at,
-                )
+                values = value if isinstance(value, (list, tuple, set)) else [value]
+                for item in values:
+                    if not item:
+                        continue
+                    await conn.execute(
+                        """
+                        insert into identity_hashes
+                            (guild_id, discord_id, discord_name, kind, hash, status, verification_id, expires_at)
+                        values ($1, $2, $3, $4, $5, $6, $7, $8)
+                        on conflict (guild_id, kind, hash, discord_id) do update
+                        set status = excluded.status,
+                            discord_name = excluded.discord_name,
+                            verification_id = excluded.verification_id,
+                            expires_at = greatest(identity_hashes.expires_at, excluded.expires_at)
+                        """,
+                        guild_id,
+                        discord_id,
+                        discord_name,
+                        kind,
+                        item,
+                        status,
+                        vid,
+                        expires_at,
+                    )
 
     async def set_discord_hashes_status(
         self, guild_id: int, discord_id: int, status: str, expires_at: dt.datetime | None = None
@@ -652,22 +658,22 @@ class Repository:
                         expiry,
                     )
 
-                # Flag linked accounts that share any of this account's hashes.
+                # Flag linked accounts that share any stored hash with this account
+                # (including every device fingerprint variant).
                 linked_rows = await conn.fetch(
                     """
-                    select distinct discord_id, discord_name from identity_hashes
-                    where guild_id = $1 and discord_id <> $2 and expires_at > now()
-                      and (
-                            (kind = 'ip' and hash = $3)
-                         or (kind = 'subnet' and hash = $4)
-                         or (kind = 'fingerprint' and hash = $5)
-                      )
+                    select distinct other.discord_id, other.discord_name
+                    from identity_hashes mine
+                    join identity_hashes other
+                      on other.guild_id = mine.guild_id
+                     and other.kind = mine.kind
+                     and other.hash = mine.hash
+                     and other.discord_id <> mine.discord_id
+                    where mine.guild_id = $1 and mine.discord_id = $2
+                      and other.expires_at > now()
                     """,
                     v["guild_id"],
                     v["discord_id"],
-                    v["ip_hash"] or "",
-                    v["subnet_hash"] or "",
-                    v["fingerprint_hash"] or "",
                 )
                 flagged: list[int] = []
                 for link in linked_rows:

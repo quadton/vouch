@@ -27,7 +27,7 @@ All secrets come from environment variables. `.env` is git-ignored and `.env.exa
 - `DISCORD_BOT_TOKEN` — bot process only. Never put it in the web app or in Vercel.
 - `DISCORD_CLIENT_SECRET` — web app only (OAuth code exchange).
 - `SESSION_SECRET` — signs session cookies, OAuth state and pending-verification cookies, and keys one-time token lookup hashes. Rotating it signs everyone out and invalidates open one-time links.
-- `HASH_PEPPER` — keys all stored IP, subnet and fingerprint hashes. Do not rotate it casually; if it leaks, rotate it and accept that old hashes stop matching. Key derivation uses domain separation (`ip`, `subnet`, `fingerprint`), so one hash cannot be replayed as another kind.
+- `HASH_PEPPER` — keys all stored IP, subnet and fingerprint hashes. Do not rotate it casually; if it leaks, rotate it and accept that old hashes stop matching. Key derivation uses domain separation (`ip`, `subnet`, `fingerprint`, `device-fingerprint`), so one hash cannot be replayed as another kind.
 - `IPQS_API_KEY` — optional.
 
 If a secret leaks: revoke the Discord token or client secret in the Developer Portal, generate new secrets, redeploy, and review the audit log. If the bot token leaks, the attacker can act as the bot until you reset it; they cannot read Vouch's database through the bot process.

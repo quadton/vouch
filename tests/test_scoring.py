@@ -8,9 +8,11 @@ from vouch.scoring import (
     DEFAULT_REVIEW_AT,
     DEFAULT_WEIGHTS,
     FINGERPRINT_MATCH_BANNED,
+    FINGERPRINT_MATCH_PENDING,
     FINGERPRINT_MATCH_VERIFIED,
     IP_HOSTING,
     IP_MATCH_BANNED,
+    IP_MATCH_PENDING,
     IP_MATCH_VERIFIED,
     IP_MULTI_ACCOUNT,
     IP_PROXY,
@@ -20,6 +22,7 @@ from vouch.scoring import (
     NAME_SIMILARITY_BANNED,
     SIGNAL_LABELS,
     SUBNET_MATCH_BANNED,
+    SUBNET_MATCH_VERIFIED,
     TIMEZONE_MISMATCH,
     VERDICT_BLOCK,
     VERDICT_PASS,
@@ -62,7 +65,10 @@ def test_default_weights_match_brief():
         FINGERPRINT_MATCH_BANNED: 45,
         SUBNET_MATCH_BANNED: 30,
         IP_MATCH_VERIFIED: 25,
-        FINGERPRINT_MATCH_VERIFIED: 20,
+        FINGERPRINT_MATCH_VERIFIED: 25,
+        SUBNET_MATCH_VERIFIED: 10,
+        IP_MATCH_PENDING: 20,
+        FINGERPRINT_MATCH_PENDING: 25,
         NAME_SIMILARITY_BANNED: 20,
         IP_TOR: 50,
         IP_PROXY: 30,
@@ -153,7 +159,13 @@ def test_hash_match_signals():
     verified = score_context(baseline(verified_ip_match=True))
     assert verified.points == 25 and verified.verdict == VERDICT_REVIEW
     verified_fp = score_context(baseline(verified_fingerprint_match=True))
-    assert verified_fp.points == 20 and verified_fp.verdict == VERDICT_PASS
+    assert verified_fp.points == 25 and verified_fp.verdict == VERDICT_REVIEW
+    verified_subnet = score_context(baseline(verified_subnet_match=True))
+    assert verified_subnet.points == 10 and verified_subnet.verdict == VERDICT_PASS
+    pending_ip = score_context(baseline(ip_match_pending=True))
+    assert pending_ip.points == 20 and pending_ip.verdict == VERDICT_PASS
+    pending_fp = score_context(baseline(fingerprint_match_pending=True))
+    assert pending_fp.points == 25 and pending_fp.verdict == VERDICT_REVIEW
 
 
 def test_prohibited_connections_are_always_blocked():
@@ -192,6 +204,9 @@ def test_name_similarity_signal():
     assert result.points == 20
     # A dissimilar banned name does not fire
     assert score_context(baseline(username="completely_new", banned_names=["CoolName"])).points == 0
+    # Display names are checked too (alts often reuse the display name).
+    display = score_context(baseline(username="totally_new", display_name="CoolName Alt", banned_names=["CoolName"]))
+    assert display.fired == [NAME_SIMILARITY_BANNED]
 
 
 def test_jaro_winkler_and_levenshtein():
@@ -241,6 +256,9 @@ def test_every_signal_fires_and_sums():
         banned_subnet_match=True,
         verified_ip_match=True,
         verified_fingerprint_match=True,
+        verified_subnet_match=True,
+        ip_match_pending=True,
+        fingerprint_match_pending=True,
         banned_names=["CoolName"],
         recent_ip_accounts=5,
         recent_invite_joins=6,

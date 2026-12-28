@@ -17,6 +17,9 @@ FINGERPRINT_MATCH_BANNED = "fingerprint_match_banned"
 SUBNET_MATCH_BANNED = "subnet_match_banned"
 IP_MATCH_VERIFIED = "ip_match_verified"
 FINGERPRINT_MATCH_VERIFIED = "fingerprint_match_verified"
+SUBNET_MATCH_VERIFIED = "subnet_match_verified"
+IP_MATCH_PENDING = "ip_match_pending"
+FINGERPRINT_MATCH_PENDING = "fingerprint_match_pending"
 NAME_SIMILARITY_BANNED = "name_similarity_banned"
 IP_TOR = "ip_tor"
 IP_PROXY = "ip_proxy"
@@ -34,7 +37,10 @@ DEFAULT_WEIGHTS: dict[str, int] = {
     FINGERPRINT_MATCH_BANNED: 45,
     SUBNET_MATCH_BANNED: 30,
     IP_MATCH_VERIFIED: 25,
-    FINGERPRINT_MATCH_VERIFIED: 20,
+    FINGERPRINT_MATCH_VERIFIED: 25,
+    SUBNET_MATCH_VERIFIED: 10,
+    IP_MATCH_PENDING: 20,
+    FINGERPRINT_MATCH_PENDING: 25,
     NAME_SIMILARITY_BANNED: 20,
     IP_TOR: 50,
     IP_PROXY: 30,
@@ -54,6 +60,9 @@ SIGNAL_LABELS: dict[str, str] = {
     SUBNET_MATCH_BANNED: "Network range matches a banned account",
     IP_MATCH_VERIFIED: "Network matches a verified member",
     FINGERPRINT_MATCH_VERIFIED: "Device matches a verified member",
+    SUBNET_MATCH_VERIFIED: "Network range matches a verified member",
+    IP_MATCH_PENDING: "Network matches an account in review",
+    FINGERPRINT_MATCH_PENDING: "Device matches an account in review",
     NAME_SIMILARITY_BANNED: "Name is very similar to a banned account",
     IP_TOR: "Connection uses Tor",
     IP_PROXY: "Connection uses a proxy",
@@ -258,6 +267,10 @@ class CheckContext:
     banned_subnet_match: bool = False
     verified_ip_match: bool = False
     verified_fingerprint_match: bool = False
+    verified_subnet_match: bool = False
+    ip_match_pending: bool = False
+    fingerprint_match_pending: bool = False
+    display_name: str = ""
     banned_names: list[str] = field(default_factory=list)
     recent_ip_accounts: int = 0
     recent_invite_joins: int = 0
@@ -291,8 +304,20 @@ def score_context(
         add(IP_MATCH_VERIFIED, "exact network hash matches a verified member")
     if ctx.verified_fingerprint_match:
         add(FINGERPRINT_MATCH_VERIFIED, "device hash matches a verified member")
+    if ctx.verified_subnet_match:
+        add(SUBNET_MATCH_VERIFIED, "network range hash matches a verified member")
+    if ctx.ip_match_pending:
+        add(IP_MATCH_PENDING, "exact network hash matches an account in review")
+    if ctx.fingerprint_match_pending:
+        add(FINGERPRINT_MATCH_PENDING, "device hash matches an account in review")
 
-    score, match_name = best_name_match(ctx.username, ctx.banned_names, threshold=name_threshold)
+    score, match_name = 0.0, ""
+    for candidate in (ctx.username, ctx.display_name):
+        if not candidate:
+            continue
+        cand_score, cand_name = best_name_match(candidate, ctx.banned_names, threshold=name_threshold)
+        if cand_score > score:
+            score, match_name = cand_score, cand_name
     if score > 0:
         add(NAME_SIMILARITY_BANNED, f"similarity {score:.2f} to banned name")
 

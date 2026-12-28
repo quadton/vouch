@@ -44,6 +44,7 @@ router = APIRouter()
 
 class CheckRequest(BaseModel):
     fingerprint: str = Field(default="", max_length=512)
+    device_fingerprint: str = Field(default="", max_length=512)
     timezone: str | None = Field(default=None, max_length=64)
 
 
@@ -359,7 +360,12 @@ async def api_verify_check(request: Request, body: CheckRequest):
             verification=verification,
             guild=guild,
             user=user,
-            inp=CheckInput(raw_ip=raw_ip, fingerprint=body.fingerprint or "", browser_timezone=body.timezone),
+            inp=CheckInput(
+                raw_ip=raw_ip,
+                fingerprint=body.fingerprint or "",
+                browser_timezone=body.timezone,
+                device_fingerprint=body.device_fingerprint or "",
+            ),
         )
     except Exception:
         await emit_event(

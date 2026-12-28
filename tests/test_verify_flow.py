@@ -65,10 +65,17 @@ def start_verification(client: TestClient, oauth: FakeOAuth, repo: FakeRepo, set
     return match.group(1)
 
 
-def run_check(client: TestClient, csrf: str, ip: str, fp: str = "browser-fp-1", tz: str = "America/New_York"):
+def run_check(
+    client: TestClient,
+    csrf: str,
+    ip: str,
+    fp: str = "browser-fp-1",
+    tz: str = "America/New_York",
+    device_fingerprint: str = "",
+):
     return client.post(
         "/api/verify/check",
-        json={"fingerprint": fp, "timezone": tz},
+        json={"fingerprint": fp, "device_fingerprint": device_fingerprint, "timezone": tz},
         headers={"X-CSRF-Token": csrf, "X-Forwarded-For": ip},
     )
 
@@ -213,9 +220,9 @@ async def test_review_band_linked_account_confirm_alt_and_inheritance(client, se
     data = resp.json()
     assert data["verdict"] == "review"
     assert data["status"] == "review"
-    assert data["points"] == 25
-    assert data["clean_pct"] == 75
-    assert [c["key"] for c in data["checks"]] == ["ip_match_verified"]
+    assert data["points"] == 25 + 10
+    assert data["clean_pct"] == 65
+    assert [c["key"] for c in data["checks"]] == ["ip_match_verified", "subnet_match_verified"]
     assert data["retryable"] is False
 
     verification = await repo.get_verification(data["verification_id"])
@@ -541,3 +548,55 @@ async def test_review_queue_approve_whitelists_hashes(client, settings, repo: Fa
     assert any(a["action"] == "verification.approved" for a in repo.audit)
     grants = await repo.pending_role_grants()
     assert [g["discord_id"] for g in grants] == [uid]
+
+
+async def test_alt_with_rotated_ipv6_and_same_device_is_caught(client, settings, repo: FakeRepo, intel: FakeIntel, oauth: FakeOAuth):
+    await repo.ensure_guild(GUILD_ID, "Test Server")
+    main_id = OLD_ID + 21
+    raw1 = "main-ipv6-token"
+    await issue_token(repo, settings, raw1, main_id)
+    csrf = start_verification(client, oauth, repo, settings, raw1, main_id, user(main_id, "mainuser"))
+    first = run_check(
+        client, csrf, "2001:db8:1:2::10",
+        fp="legacy-fp-main", device_fingerprint="stable-device-main",
+    )
+    assert first.json()["status"] == "approved"
+
+    # The alt gets a new IPv6 address in the same /64 and a new browser
+    # fingerprint (for example after a browser update), but the same device.
+    alt_id = OLD_ID + 31
+    raw2 = "alt-ipv6-token"
+    await issue_token(repo, settings, raw2, alt_id)
+    client2 = TestClient(client.app)
+    csrf2 = start_verification(client2, oauth, repo, settings, raw2, alt_id, user(alt_id, "altuser"))
+    second = run_check(
+        client2, csrf2, "2001:db8:1:2::99",
+        fp="legacy-fp-changed", device_fingerprint="stable-device-main",
+    )
+    data = second.json()
+    assert data["status"] == "review"
+    fired = {c["key"] for c in data["checks"]}
+    assert {"subnet_match_verified", "fingerprint_match_verified"} <= fired
+    # Both the legacy and the stable device hashes are stored, as hashes only.
+    stored = [h for h in repo.hashes if h["discord_id"] == main_id and h["kind"] == "fingerprint"]
+    assert len(stored) == 2
+    blob = json.dumps({"h": repo.hashes, "v": repo.verifications}, default=str)
+    assert "2001:db8:1:2::10" not in blob and "stable-device-main" not in blob
+
+
+async def test_member_does_not_match_own_hashes_on_reverify(client, settings, repo: FakeRepo, intel: FakeIntel, oauth: FakeOAuth):
+    await repo.ensure_guild(GUILD_ID, "Test Server")
+    uid = OLD_ID + 41
+    await issue_token(repo, settings, "self-token-1", uid)
+    csrf = start_verification(client, oauth, repo, settings, "self-token-1", uid, user(uid, "selfuser"))
+    first = run_check(client, csrf, "203.0.113.140", fp="self-fp", device_fingerprint="self-device")
+    assert first.json()["status"] == "approved"
+
+    # A new link for the same verified member must not match their own hashes.
+    client.cookies.clear()
+    await issue_token(repo, settings, "self-token-2", uid)
+    csrf2 = start_verification(client, oauth, repo, settings, "self-token-2", uid, user(uid, "selfuser"))
+    second = run_check(client, csrf2, "203.0.113.140", fp="self-fp", device_fingerprint="self-device")
+    data = second.json()
+    assert data["status"] == "approved"
+    assert data["checks"] == []

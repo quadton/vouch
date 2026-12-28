@@ -14,6 +14,7 @@ import datetime as dt
 from dataclasses import dataclass
 from typing import Any
 
+from .crypto import device_fingerprint_hash
 from .crypto import fingerprint_hash as hash_fingerprint
 from .crypto import ip_hashes, normalize_ip
 from .intel.service import IntelService
@@ -41,8 +42,11 @@ from .scoring import (
     DEFAULT_BLOCK_AT,
     DEFAULT_REVIEW_AT,
     FINGERPRINT_MATCH_BANNED,
+    FINGERPRINT_MATCH_PENDING,
+    FINGERPRINT_MATCH_VERIFIED,
     IP_HOSTING,
     IP_MATCH_BANNED,
+    IP_MATCH_PENDING,
     IP_MATCH_VERIFIED,
     IP_MULTI_ACCOUNT,
     IP_PROXY,
@@ -52,6 +56,7 @@ from .scoring import (
     NAME_SIMILARITY_BANNED,
     PROHIBITED_CONNECTION_FLAGS,
     SUBNET_MATCH_BANNED,
+    SUBNET_MATCH_VERIFIED,
     TIMEZONE_MISMATCH,
     VERDICT_BLOCK,
     VERDICT_PASS,
@@ -88,6 +93,7 @@ class CheckInput:
     raw_ip: str
     fingerprint: str
     browser_timezone: str | None = None
+    device_fingerprint: str = ""
 
 
 @dataclass
@@ -162,6 +168,7 @@ async def perform_check(
     raw_ip = _safe_ip(inp.raw_ip)
     ip_hash, subnet_hash = ip_hashes(pepper, raw_ip)
     fp_hash = hash_fingerprint(pepper, inp.fingerprint or "missing")
+    device_hash = device_fingerprint_hash(pepper, inp.device_fingerprint) if inp.device_fingerprint else ""
 
     # 2. Network intelligence (coarse data only). Only provider-confirmed flags
     #    are used. A provider error yields an empty flag set, not a rejection.
@@ -193,19 +200,42 @@ async def perform_check(
 
     ip_matches = await repo.find_hash_matches(guild_id, HASH_KIND_IP, ip_hash)
     subnet_matches = await repo.find_hash_matches(guild_id, HASH_KIND_SUBNET, subnet_hash)
-    fp_matches = await repo.find_hash_matches(guild_id, HASH_KIND_FINGERPRINT, fp_hash)
+    # Match both the legacy fingerprint hash and the stable device fingerprint
+    # hash, so browser updates or orientation changes do not hide a device match.
+    fp_matches: list[dict[str, Any]] = []
+    seen_fp_rows: set[tuple[int, str]] = set()
+    for fp_candidate in (fp_hash, device_hash):
+        if not fp_candidate:
+            continue
+        for row in await repo.find_hash_matches(guild_id, HASH_KIND_FINGERPRINT, fp_candidate):
+            key = (int(row["discord_id"]), str(row.get("status") or ""))
+            if key in seen_fp_rows:
+                continue
+            seen_fp_rows.add(key)
+            fp_matches.append(row)
+
+    def other_with_status(rows: list[dict[str, Any]], status: str) -> bool:
+        """A match from a different account (a member never matches themself)."""
+        return any(
+            m.get("status") == status and int(m["discord_id"]) != discord_id
+            for m in rows
+        )
 
     banned_ip = any(m["status"] == HASH_STATUS_BANNED for m in ip_matches)
     banned_fp = any(m["status"] == HASH_STATUS_BANNED for m in fp_matches)
     banned_subnet = any(m["status"] == HASH_STATUS_BANNED for m in subnet_matches)
-    verified_ip = any(m["status"] == HASH_STATUS_VERIFIED for m in ip_matches)
-    verified_fp = any(m["status"] == HASH_STATUS_VERIFIED for m in fp_matches)
+    verified_ip = other_with_status(ip_matches, HASH_STATUS_VERIFIED)
+    verified_fp = other_with_status(fp_matches, HASH_STATUS_VERIFIED)
+    verified_subnet = other_with_status(subnet_matches, HASH_STATUS_VERIFIED)
+    pending_ip = other_with_status(ip_matches, "review")
+    pending_fp = other_with_status(fp_matches, "review")
 
     collect([m for m in ip_matches if m["status"] == HASH_STATUS_BANNED], "shares network with a banned account")
     collect([m for m in fp_matches if m["status"] == HASH_STATUS_BANNED], "shares device with a banned account")
     collect([m for m in subnet_matches if m["status"] == HASH_STATUS_BANNED], "shares network range with a banned account")
     collect([m for m in ip_matches if m["status"] == HASH_STATUS_VERIFIED], "shares network with a verified member")
     collect([m for m in fp_matches if m["status"] == HASH_STATUS_VERIFIED], "shares device with a verified member")
+    collect([m for m in subnet_matches if m["status"] == HASH_STATUS_VERIFIED], "shares network range with a verified member")
     collect([m for m in ip_matches if m["status"] == "review"], "shares network with a pending review")
     collect([m for m in fp_matches if m["status"] == "review"], "shares device with a pending review")
 
@@ -243,6 +273,10 @@ async def perform_check(
         banned_subnet_match=banned_subnet,
         verified_ip_match=verified_ip,
         verified_fingerprint_match=verified_fp,
+        verified_subnet_match=verified_subnet,
+        ip_match_pending=pending_ip,
+        fingerprint_match_pending=pending_fp,
+        display_name=user.get("global_name") or "",
         banned_names=banned_names,
         recent_ip_accounts=recent_ip_accounts,
         recent_invite_joins=recent_joins,
@@ -357,10 +391,11 @@ async def perform_check(
     retention_days = int(guild.get("review_retention_days", 30))
     coarse_expires = now + dt.timedelta(days=retention_days)
     hash_expires = now + dt.timedelta(days=int(guild.get("hash_retention_days", 90)))
+    fp_hashes = [fp_hash] + ([device_hash] if device_hash else [])
     hashes = {
         HASH_KIND_IP: ip_hash,
         HASH_KIND_SUBNET: subnet_hash,
-        HASH_KIND_FINGERPRINT: fp_hash,
+        HASH_KIND_FINGERPRINT: fp_hashes,
     }
 
     if status in (STATUS_APPROVED, STATUS_REVIEW):
@@ -513,11 +548,21 @@ async def perform_check(
             dedupe_key=f"{dedupe_base}:duplicate",
             detection="linked_banned_account", **base_kwargs,
         )
-    if fired_keys & {FINGERPRINT_MATCH_BANNED, "fingerprint_match_verified"}:
+    if fired_keys & {
+        FINGERPRINT_MATCH_BANNED,
+        FINGERPRINT_MATCH_VERIFIED,
+        FINGERPRINT_MATCH_PENDING,
+    }:
         await emit_event(
             repo, guild_id, "security.device_match",
             dedupe_key=f"{dedupe_base}:device",
             detection="device_hash_match", **base_kwargs,
+        )
+    if fired_keys & {SUBNET_MATCH_BANNED, SUBNET_MATCH_VERIFIED}:
+        await emit_event(
+            repo, guild_id, "security.duplicate_account",
+            dedupe_key=f"{dedupe_base}:subnet",
+            detection="network_range_match", **base_kwargs,
         )
     if attempts >= 3:
         await emit_event(

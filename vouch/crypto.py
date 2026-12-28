@@ -74,6 +74,11 @@ def fingerprint_hash(pepper: str, fingerprint: str) -> str:
     return hmac_hash(pepper, fingerprint.strip(), "fingerprint")
 
 
+def device_fingerprint_hash(pepper: str, fingerprint: str) -> str:
+    """Hash the stable device fingerprint (separate namespace from the legacy one)."""
+    return hmac_hash(pepper, fingerprint.strip(), "device-fingerprint")
+
+
 def token_hash(session_secret: str, token: str) -> str:
     """Hash a one-time verification token for storage/lookup."""
     return hmac.new(_derive(session_secret, "token-lookup"), token.encode(), hashlib.sha256).hexdigest()

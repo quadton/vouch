@@ -15,7 +15,7 @@ CTA Verification is a privacy-first Discord verification bot. It keeps out alt a
 
 1. A member joins. The bot gives no verified role. It sends a one-time verification link by DM. If DMs are closed, it posts a public notice with no URL. The member gets a private link from the **Verify** panel button or `/cta verify`.
 2. The member opens the link and signs in with Discord OAuth2 (`identify`). This proves the account owner. The link is tied to that Discord user ID and works once. The page reads the member's real network address from the request.
-3. The page builds a browser fingerprint locally and posts it once with the browser timezone. The server hashes the network address, the /24 subnet and the fingerprint, runs the checks, builds a profile card and deletes the raw values.
+3. The page builds two device signals locally and posts them once with the browser timezone: a full browser fingerprint and a stable device fingerprint (screen size without orientation, platform, hardware, canvas and WebGL signature). The server hashes the network address, the /24 (IPv4) or /64 (IPv6) subnet and both fingerprints, runs the checks, builds a profile card and deletes the raw values.
 4. The result is decided:
    - **Confirmed VPN, proxy or Tor**: rejected immediately. The token is invalidated, no hashes are stored, no role is granted, no retry page and no moderator-review bypass. A security log event is queued.
    - **Minimum account age not met** (when configured): rejected immediately.
@@ -33,8 +33,11 @@ CTA Verification is a privacy-first Discord verification bot. It keeps out alt a
 | Device fingerprint hash matches a banned alt | `fingerprint_match_banned` | 45 |
 | /24 subnet hash matches a banned alt | `subnet_match_banned` | 30 |
 | Exact IP hash matches a verified member | `ip_match_verified` | 25 |
-| Device fingerprint hash matches a verified member | `fingerprint_match_verified` | 20 |
-| Name similarity > 0.85 to a banned account (leetspeak and case folded) | `name_similarity_banned` | 20 |
+| Device fingerprint hash matches a verified member | `fingerprint_match_verified` | 25 |
+| /24 or /64 subnet hash matches a verified member | `subnet_match_verified` | 10 |
+| Exact IP hash matches an account in review | `ip_match_pending` | 20 |
+| Device fingerprint hash matches an account in review | `fingerprint_match_pending` | 25 |
+| Username or display name similarity > 0.85 to a banned account (leetspeak and case folded) | `name_similarity_banned` | 20 |
 | IP is Tor | `ip_tor` | 50 |
 | IP is a proxy | `ip_proxy` | 30 |
 | IP is a VPN | `ip_vpn` | 25 |

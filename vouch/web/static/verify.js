@@ -76,6 +76,16 @@
     }
   }
 
+  async function hashText(text) {
+    try {
+      if (window.crypto && window.crypto.subtle && window.TextEncoder) {
+        var digest = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+        return hex(digest);
+      }
+    } catch (e) { /* fall through */ }
+    return fallbackHash(text);
+  }
+
   async function collectFingerprint() {
     var parts = [
       navigator.userAgent || "",
@@ -92,14 +102,25 @@
       canvasSignal(),
       webglSignal()
     ];
-    var text = parts.join("|");
-    try {
-      if (window.crypto && window.crypto.subtle && window.TextEncoder) {
-        var digest = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-        return hex(digest);
-      }
-    } catch (e) { /* fall through */ }
-    return fallbackHash(text);
+    return await hashText(parts.join("|"));
+  }
+
+  /* Stable device fingerprint: screen orientation, browser version, UI bars,
+     plugins and timezone changes are left out so the same device keeps the
+     same hash across sessions and browser updates. */
+  async function collectDeviceFingerprint() {
+    var widths = [Number(screen.width) || 0, Number(screen.height) || 0].sort(function (a, b) { return a - b; });
+    var parts = [
+      widths[0] + "x" + widths[1] + "x" + String(screen.colorDepth || 0),
+      navigator.platform || "",
+      String(navigator.hardwareConcurrency || 0),
+      String(navigator.deviceMemory || 0),
+      String(navigator.maxTouchPoints || 0),
+      navigator.language || "",
+      canvasSignal(),
+      webglSignal()
+    ];
+    return await hashText(parts.join("|"));
   }
 
   function browserTimezone() {
@@ -204,10 +225,11 @@
     loading.hidden = false;
     try {
       var fingerprint = await collectFingerprint();
+      var deviceFingerprint = await collectDeviceFingerprint();
       var response = await fetch(api, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-        body: JSON.stringify({ fingerprint: fingerprint, timezone: browserTimezone() }),
+        body: JSON.stringify({ fingerprint: fingerprint, device_fingerprint: deviceFingerprint, timezone: browserTimezone() }),
         credentials: "same-origin"
       });
       var data = await response.json().catch(function () { return {}; });

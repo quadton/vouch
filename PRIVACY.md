@@ -11,7 +11,7 @@ This server uses Vouch to check new members for alt accounts, VPNs, proxies and 
 ### What Vouch collects when you verify
 
 - Your Discord ID, username, display name and whether you have a custom avatar.
-- Salted hashes of your IP address, your /24 subnet and your browser fingerprint. A hash cannot be turned back into your IP or fingerprint without a secret key that stays on the server.
+- Salted hashes of your IP address, your /24 (IPv4) or /64 (IPv6) subnet and your browser and device fingerprints. A hash cannot be turned back into your IP or fingerprint without a secret key that stays on the server.
 - Coarse network data: country, city, network name (ASN) and flags such as VPN, proxy, Tor or datacenter/hosting.
 - Your Discord account age, the invite you used, and whether your browser timezone matches your IP country.
 

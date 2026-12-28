@@ -197,38 +197,40 @@ class FakeRepo:
             and h["expires_at"] > now
         ]
 
-    async def upsert_hashes(self, guild_id: int, discord_id: int, discord_name: str, verification_id: Any, hashes: dict[str, str], status: str, expires_at: dt.datetime) -> None:
-        for kind, value in hashes.items():
-            if not value:
-                continue
-            existing = next(
-                (
-                    h
-                    for h in self.hashes
-                    if h["guild_id"] == guild_id and h["discord_id"] == discord_id and h["kind"] == kind and h["hash"] == value
-                ),
-                None,
-            )
-            if existing:
-                existing["status"] = status
-                existing["discord_name"] = discord_name
-                existing["verification_id"] = str(verification_id)
-                if expires_at > existing["expires_at"]:
-                    existing["expires_at"] = expires_at
-            else:
-                self.hashes.append(
-                    {
-                        "guild_id": guild_id,
-                        "discord_id": discord_id,
-                        "discord_name": discord_name,
-                        "kind": kind,
-                        "hash": value,
-                        "status": status,
-                        "verification_id": str(verification_id),
-                        "created_at": _now(),
-                        "expires_at": expires_at,
-                    }
+    async def upsert_hashes(self, guild_id: int, discord_id: int, discord_name: str, verification_id: Any, hashes: dict[str, Any], status: str, expires_at: dt.datetime) -> None:
+        for kind, raw_value in hashes.items():
+            values = raw_value if isinstance(raw_value, (list, tuple, set)) else [raw_value]
+            for value in values:
+                if not value:
+                    continue
+                existing = next(
+                    (
+                        h
+                        for h in self.hashes
+                        if h["guild_id"] == guild_id and h["discord_id"] == discord_id and h["kind"] == kind and h["hash"] == value
+                    ),
+                    None,
                 )
+                if existing:
+                    existing["status"] = status
+                    existing["discord_name"] = discord_name
+                    existing["verification_id"] = str(verification_id)
+                    if expires_at > existing["expires_at"]:
+                        existing["expires_at"] = expires_at
+                else:
+                    self.hashes.append(
+                        {
+                            "guild_id": guild_id,
+                            "discord_id": discord_id,
+                            "discord_name": discord_name,
+                            "kind": kind,
+                            "hash": value,
+                            "status": status,
+                            "verification_id": str(verification_id),
+                            "created_at": _now(),
+                            "expires_at": expires_at,
+                        }
+                    )
 
     async def set_discord_hashes_status(self, guild_id: int, discord_id: int, status: str, expires_at: dt.datetime | None = None) -> None:
         for h in self.hashes:
@@ -353,10 +355,15 @@ class FakeRepo:
                 h["expires_at"] = max(h["expires_at"], expiry)
         current = {"ip": v.get("ip_hash"), "subnet": v.get("subnet_hash"), "fingerprint": v.get("fingerprint_hash")}
         await self.upsert_hashes(v["guild_id"], v["discord_id"], v["username"], verification_id, {k: x for k, x in current.items() if x}, HASH_STATUS_BANNED, expiry)
-        # linked accounts
+        # linked accounts share any stored hash with the confirmed alt
+        target_hashes = {
+            h["hash"]
+            for h in self.hashes
+            if h["guild_id"] == v["guild_id"] and h["discord_id"] == v["discord_id"]
+        }
         linked_ids: set[int] = set()
         for h in list(self.hashes):
-            if h["guild_id"] == v["guild_id"] and h["discord_id"] != v["discord_id"] and h["hash"] in {x for x in current.values() if x}:
+            if h["guild_id"] == v["guild_id"] and h["discord_id"] != v["discord_id"] and h["hash"] in target_hashes:
                 linked_ids.add(h["discord_id"])
         flagged: list[int] = []
         for other in sorted(linked_ids):
