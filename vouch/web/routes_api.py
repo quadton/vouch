@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 
 from .. import __version__
 from ..logging_system import emit_event
-from ..models import STATUS_REVIEW
+from ..models import STATUS_REVIEW, strip_location_fields
 from .deps import check_csrf, get_session
 from .settings_utils import parse_settings
 
@@ -57,12 +57,25 @@ async def _guild_or_404(request: Request, guild_id: int) -> dict[str, Any]:
 
 
 def _moderator_view(row: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Remove internal hash fields from API responses; moderators only need
-    the coarse card and decision metadata."""
+    """Remove internal hash fields and location data from API responses."""
     if not isinstance(row, dict):
         return row
     clean = {k: v for k, v in row.items() if k not in ("ip_hash", "subnet_hash", "fingerprint_hash", "token_hash")}
+    if isinstance(clean.get("card"), dict):
+        clean["card"] = strip_location_fields(clean["card"])
     return clean
+
+
+def _audit_view(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Remove location data from card snapshots in audit API responses."""
+    if not isinstance(row, dict):
+        return row
+    details = row.get("details")
+    if isinstance(details, dict) and isinstance(details.get("card"), dict):
+        clean = dict(row)
+        clean["details"] = {**details, "card": strip_location_fields(details["card"])}
+        return clean
+    return row
 
 
 def _require_api_csrf(request: Request) -> None:
@@ -209,7 +222,7 @@ async def api_audit(request: Request, guild_id: int):
     session = await _mod_session(request)
     _check_access(request, session, guild_id)
     rows = await request.app.state.repo.list_audit(guild_id, limit=200)
-    return {"audit": [_iso(r) for r in rows]}
+    return {"audit": [_iso(_audit_view(r)) for r in rows]}
 
 
 @router.get("/guilds/{guild_id}/banned")

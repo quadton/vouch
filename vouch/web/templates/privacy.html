@@ -13,7 +13,7 @@
   <ul class="plain-list">
     <li>Your Discord ID, username, display name and avatar status.</li>
     <li>Salted hashes of your network address, your network range and your browser fingerprint. A hash cannot be turned back into the original value without a secret key that stays on the server.</li>
-    <li>Coarse connection data: country, city, network name and a category such as VPN, proxy, Tor or hosting.</li>
+    <li>Coarse connection category, such as VPN, proxy, Tor or hosting. The lookup provider also returns country, city and network name, but these are not stored. The country is used in memory only to check your browser timezone.</li>
     <li>Your Discord account age, the invite you used, and whether your browser timezone matches your connection location.</li>
   </ul>
 
@@ -24,10 +24,10 @@
   <p>To confirm you are a real member, to keep out ban evaders and alt accounts, and to let moderators review held accounts. Legal basis: [legitimate interest in protecting the server / your consent].</p>
 
   <h3>How long we keep it</h3>
-  <p>Hashes are deleted after {{ hash_retention_days if hash_retention_days is defined else 90 }} days. Review cards and coarse connection data are deleted after {{ review_retention_days if review_retention_days is defined else 30 }} days. Banned hashes are kept for the same hash retention period. Audit logs keep moderator decisions.</p>
+  <p>Hashes are deleted after {{ hash_retention_days if hash_retention_days is defined else 90 }} days. Review cards and connection categories are deleted after {{ review_retention_days if review_retention_days is defined else 30 }} days. Audit log card snapshots are removed after 90 days; audit decision rows stay. Banned hashes are kept for the same hash retention period.</p>
 
   <h3>Who can see it</h3>
-  <p>Moderators of this server see private profile cards. Members only see their own card. Cards never show raw network addresses, raw fingerprints or provider credentials. CTA Verification sends the network address to a connection lookup provider for coarse location and connection category, and optionally to a premium lookup provider for stronger VPN and proxy detection. The data is stored in [database region].</p>
+  <p>Moderators of this server see private profile cards. Members only see their own card. Cards never show raw network addresses, raw fingerprints or provider credentials. Moderators never see your city, country, network name or organization. CTA Verification sends the network address to a connection lookup provider for coarse location and connection category, and optionally to a premium lookup provider for stronger VPN and proxy detection. The data is stored in [database region].</p>
 
   <h3>Your rights</h3>
   <p>You can appeal a hold or a block at [your CTA Verification URL]/appeal. Confirmed VPN, proxy and Tor rejections end verification immediately and cannot be appealed. You can ask moderators to delete your stored hashes. Contact: [moderator contact].</p>

@@ -33,6 +33,18 @@ JOIN_BURST_WINDOW_MINUTES = 10
 JOIN_BURST_MIN_JOINS = 5
 
 
+LOCATION_CARD_FIELDS = ("ip_country", "ip_city", "ip_asn", "ip_organization")
+
+
+def strip_location_fields(card: Any) -> Any:
+    """Remove stored location and network-name fields from a card dict."""
+    if not isinstance(card, dict):
+        return card
+    if not any(name in card for name in LOCATION_CARD_FIELDS):
+        return card
+    return {key: value for key, value in card.items() if key not in LOCATION_CARD_FIELDS}
+
+
 @dataclass
 class ProfileCard:
     """Mod-facing profile card. Contains ONLY hashes and coarse data."""
@@ -45,10 +57,6 @@ class ProfileCard:
     avatar_status: str = "default"           # custom | default
     invite_code: str = ""
     join_method: str = ""                    # invite | vanity | unknown
-    ip_country: str = ""
-    ip_city: str = ""
-    ip_asn: str = ""
-    ip_organization: str = ""
     ip_flags: list[str] = field(default_factory=list)  # tor, proxy, vpn, hosting
     signals: list[dict[str, Any]] = field(default_factory=list)  # {key,label,points,detail}
     linked_accounts: list[dict[str, Any]] = field(default_factory=list)
@@ -73,10 +81,6 @@ class ProfileCard:
             "avatar_status": self.avatar_status,
             "invite_code": self.invite_code,
             "join_method": self.join_method,
-            "ip_country": self.ip_country,
-            "ip_city": self.ip_city,
-            "ip_asn": self.ip_asn,
-            "ip_organization": self.ip_organization,
             "ip_flags": list(self.ip_flags),
             "signals": list(self.signals),
             "linked_accounts": list(self.linked_accounts),

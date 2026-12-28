@@ -876,10 +876,8 @@ async def perform_check(
         avatar_status="default" if is_default_avatar else "custom",
         invite_code=invite_code,
         join_method=verification.get("join_method") or "unknown",
-        ip_country=info.country,
-        ip_city=info.city,
-        ip_asn=info.asn,
-        ip_organization=info.organization,
+        # Country is used in memory for the timezone check only. Location and
+        # network-name fields are not stored on the card.
         ip_flags=sorted(flags),
         signals=[
             {"key": h.key, "label": h.label, "points": h.points, "detail": h.detail}

@@ -113,7 +113,8 @@ async def test_pass_flow_stores_only_hashes(client, settings, repo: FakeRepo, in
     assert row["status"] == "approved"
     assert row["decided_at"] is not None
     assert row["card"]["verdict"] == "pass"
-    assert row["card"]["ip_country"] == "US"
+    for field in ("ip_country", "ip_city", "ip_asn", "ip_organization"):
+        assert field not in row["card"]
 
     # Three hashes stored as verified
     stored = [h for h in repo.hashes if h["discord_id"] == OLD_ID]
@@ -141,6 +142,8 @@ async def test_pass_flow_stores_only_hashes(client, settings, repo: FakeRepo, in
     assert "verification.passed" in actions
     passed = next(a for a in repo.audit if a["action"] == "verification.passed")
     assert passed["details"]["card"]["clean_pct"] == 100
+    for field in ("ip_country", "ip_city", "ip_asn", "ip_organization"):
+        assert field not in passed["details"]["card"]
 
     # Bot queue now contains the role grant for this approval
     grants = await repo.pending_role_grants()

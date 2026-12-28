@@ -20,7 +20,7 @@ Vouch was built in response to the Double Counter breach of 4 October 2026. That
 | Anti-alt observation, network and relationship writes for one check are one transaction; a failed history write rolls back and never crashes or partially updates the check | `Repository.record_anti_alt_result` |
 | Prohibited, invalid-input and failed-intelligence attempts store no IP/subnet/fingerprint hashes and never enter the trusted-member index | `vouch/verify_service.py` |
 | Non-public, private, loopback, link-local, reserved, documentation and invalid addresses are rejected and never sent to external providers | `vouch/intel/iputil.py`, `vouch/intel/resilience.py`, `vouch/intel/service.py` |
-| Coarse data (country, city, ASN, flags) lives on the profile card with a retention expiry | `migrations/001_init.sql`, `vouch/db.py` |
+| Connection flags/category only (VPN, proxy, Tor, hosting) live on the profile card with a retention expiry; country, city, ASN, organization and network name are not stored. Migration 005 strips old stored values from cards and audit snapshots | `migrations/001_init.sql`, `migrations/005_remove_stored_location.sql`, `vouch/models.py`, `vouch/verify_service.py`, `vouch/db.py` |
 | Hashes expire (default 90 days); review cards expire (default 30 days); cleanup deletes them and expired OAuth state rows | `Repository.cleanup`, bot `cleanup_worker` |
 | The profile card, audit trail, log payloads and moderator API responses never contain raw IPs, fingerprints, tokens or hash fields | `vouch/models.py`, `vouch/verify_service.py`, `vouch/web/routes_api.py` |
 
@@ -78,7 +78,7 @@ No other services. No analytics, no advertising, no third-party scripts on any p
 - Structured v3 history depends on the current (or configured previous) `HASH_PEPPER`; a pepper rotation starts a new observation history. Historical evidence decays and expires, and older-version observations are not mixed with current signals. A cleared or expired history reduces recall until new observations accumulate; this is intentional to avoid stale condemnation.
 - Migration `004_anti_alt_engine.sql` and the new repository SQL were checked by static review and the in-memory repository tests, not against a live PostgreSQL instance in this environment. Run `scripts/smoke_db.py` against a real database before production deployment.
 - Link previews and browser extensions can read page content, but the page never shows raw IPs or fingerprints.
-- The dashboard shows coarse location (country, city, ASN). Server owners should tell members this in their privacy notice (`PRIVACY.md`).
+- The dashboard shows connection category and signals. It never shows city, country, network name or organization. Server owners should tell members this in their privacy notice (`PRIVACY.md`).
 - Ban evasion decisions use account age as risk context, not automatic proof; a new Discord account is not malicious by itself.
 
 ## Reporting a vulnerability

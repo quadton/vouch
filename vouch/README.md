@@ -6,7 +6,7 @@ CTA Verification is a privacy-first Discord verification bot. It keeps out alt a
 - **Immediate enforcement.** A confirmed VPN, proxy or Tor connection ends verification at once: the link is invalidated, the attempt is rejected, no hashes are saved, no role is granted, no review bypass exists and the decision cannot be appealed. Provider outages and uncertain results do not trigger this rule.
 - **CTA Verification profile cards.** Black-and-silver PNG cards built with Pillow (2x supersampled). Members see their own card; moderators get a separate private view with risk information. Cards never show raw network addresses, fingerprints or provider data.
 - **Structured logging.** Verification, security and admin events are stored in `log_events` and delivered to Discord with retries, category filters, duplicate prevention and configurable retention. Logging failures never crash verification.
-- **No raw IPs, emails or raw device fingerprints are stored.** Only keyed HMAC-SHA256 hashes and coarse data (country, city, ASN, network flags). Rejected prohibited-connection attempts store no hashes at all.
+- **No raw IPs, emails or raw device fingerprints are stored.** Only keyed HMAC-SHA256 hashes and coarse connection flags (VPN, proxy, Tor, hosting). Country, city, network name and organization are never stored. Rejected prohibited-connection attempts store no hashes at all.
 - **No analytics, no extra admin panels.** One FastAPI web app, one bot process, one PostgreSQL database. Redis is optional for shared rate limits; the default limiter is in memory per process.
 - **Managed local intelligence, paid providers optional.** Bundled Tor exit list and hosting/cloud ranges are validated, deduplicated, cached and refreshed with last-known-good fallback. IPQualityScore, IPinfo Plus/Max, MaxMind and IP2Proxy adapters are optional. Normal approvals require at least one privacy-capable provider (see Providers below); local data alone can confirm Tor but cannot confirm a clean connection.
 - **Scores every check.** Every signal adds points. The total decides pass, moderator review or block. Every weight and threshold is configurable per server. Confirmed prohibited connections override the score, zero weights and exemptions.
@@ -93,6 +93,7 @@ migrations/001_init.sql
 migrations/002_cta_upgrade.sql
 migrations/003_security_hardening.sql
 migrations/004_anti_alt_engine.sql
+migrations/005_remove_stored_location.sql
 api/index.py           Vercel serverless entry
 run_web.py             local web server entry
 scripts/update_intel.py  refresh bundled Tor / hosting / timezone data
@@ -112,7 +113,7 @@ tests/                 scoring, crypto and verify-flow tests
 
 1. Create a Supabase project. Copy the PostgreSQL connection string.
 2. Set `DATABASE_URL`. Use the session/direct URL for the bot and web server. For Vercel serverless, use the pooled transaction URL.
-3. Migrations run automatically on bot start (`Repository.run_migrations`). To apply by hand, run `migrations/001_init.sql`, `migrations/002_cta_upgrade.sql`, `migrations/003_security_hardening.sql` and `migrations/004_anti_alt_engine.sql` in the Supabase SQL editor. Migration 003 is additive only (`oauth_states` table). Migration 004 is additive only: a fingerprint version registry, version columns on existing hash/verification rows, and observation, signal index, network observation, relationship and evidence tables with indexes. Existing rows remain valid and old exact-hash behavior is preserved.
+3. Migrations run automatically on bot start (`Repository.run_migrations`). To apply by hand, run `migrations/001_init.sql`, `migrations/002_cta_upgrade.sql`, `migrations/003_security_hardening.sql`, `migrations/004_anti_alt_engine.sql` and `migrations/005_remove_stored_location.sql` in the Supabase SQL editor. Migration 003 is additive only (`oauth_states` table). Migration 004 is additive only: a fingerprint version registry, version columns on existing hash/verification rows, and observation, signal index, network observation, relationship and evidence tables with indexes. Migration 005 removes stored country, city, network name and organization from existing cards and audit card snapshots. Existing rows remain valid and old exact-hash behavior is preserved.
 
 ### 3. Environment
 
@@ -212,7 +213,7 @@ python scripts/update_intel.py
 
 Updates are validated, deduplicated, written atomically and never replace a valid dataset with a failed, empty or malformed download. Metadata (`tor.meta.json`, `hosting.meta.json`) records the last successful update. Tor data is stale after 48 hours and expired after 168 hours; hosting data is stale after 7 days and expired after 30 days. Expired datasets stop producing matches; stale data still matches with lower confidence. Set `INTEL_CACHE_DIR` for persistent last-known-good storage and `INTEL_REFRESH_ENABLED=true` for background refresh.
 
-`ENABLE_FREE_GEO_LOOKUP` (default `false`) enables the optional free ip-api.com lookup for coarse country/city/ASN and network hints. It uses plain HTTP on the free endpoint and is never treated as proof that a connection is clean; enable it only when that third-party lookup is acceptable. All decisions can run without it.
+`ENABLE_FREE_GEO_LOOKUP` (default `false`) enables the optional free ip-api.com lookup for coarse country/city/ASN and network hints. Country, city and ASN from the lookup are not stored; only the connection category is saved. It uses plain HTTP on the free endpoint and is never treated as proof that a connection is clean; enable it only when that third-party lookup is acceptable. All decisions can run without it.
 
 ### Providers and subscriptions
 
@@ -249,7 +250,7 @@ JSON API (moderator session, writes need `X-CSRF-Token`): `/api/health`, `/api/g
 ## Data retention
 
 - Hashes and anti-alt observation/network history/relationship records: deleted after `hash_retention_days` / anti-alt TTL settings (default 90 days). Structured verification evidence rows are deleted after 180 days.
-- Review queue cards, coarse geo data and uncarded review state: expire after `review_retention_days` (default 30).
+- Review queue cards, connection category data and uncarded review state: expire after `review_retention_days` (default 30).
 - Old tokens: deleted one day after expiry.
 - Audit card snapshots: stripped after 90 days; audit rows stay.
 - The cleanup worker in the bot runs `Repository.cleanup()` every 15 minutes.

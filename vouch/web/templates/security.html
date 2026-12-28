@@ -14,7 +14,7 @@
         <tr><td>Network address</td><td>Salted HMAC-SHA256 hash only. The raw value exists in memory for one check, then is deleted.</td><td>Match banned alt accounts and verified members. Detect many accounts from one network. Check for VPN, proxy, Tor and hosting connections.</td><td>Hash: 90 days (configurable). Raw: never stored.</td></tr>
         <tr><td>Network range (/24 for IPv4, /64 for IPv6)</td><td>Salted HMAC-SHA256 hash only.</td><td>Match banned alt accounts and verified members from the same network range, even when the exact address changes.</td><td>90 days (configurable).</td></tr>
         <tr><td>Browser and device fingerprints (user agent, screen, timezone offset, hardware, canvas and WebGL signature; plus a stable device signature without browser version or orientation)</td><td>Salted HMAC-SHA256 hashes only. The raw fingerprints are never stored.</td><td>Match banned alt accounts, verified members and accounts in review by device.</td><td>90 days (configurable).</td></tr>
-        <tr><td>Country, city, network name and connection category (VPN, proxy, Tor, hosting)</td><td>Coarse data for moderators only.</td><td>Show moderators why a signal fired. Public profile cards never show it.</td><td>30 days (review card retention), then deleted.</td></tr>
+        <tr><td>Connection category (VPN, proxy, Tor, hosting)</td><td>Coarse label for moderators only.</td><td>Show moderators why a signal fired. Public profile cards never show it.</td><td>Review card: default 30 days (server-configurable). Audit card copy: 90 days.</td></tr>
         <tr><td>Browser timezone</td><td>Used for the mismatch check only. Not saved as a field; only the resulting signal is saved.</td><td>Flag a timezone and connection location mismatch.</td><td>Not stored.</td></tr>
         <tr><td>Discord ID, username, display name, avatar status, account age</td><td>Plain data.</td><td>Build the profile card, grant the role, keep the audit log.</td><td>Audit log.</td></tr>
         <tr><td>Invite code and join method</td><td>Plain data.</td><td>Detect join bursts from one invite.</td><td>With the verification record.</td></tr>
@@ -38,7 +38,7 @@
   <h2>Processing and third parties</h2>
   <ul class="plain-list">
     <li><strong>Discord</strong> — OAuth2 sign-in (<code>identify</code>; <code>guilds</code> only for moderators) and the bot gateway.</li>
-    <li><strong>Connection lookup provider</strong> — a free lookup returns coarse country, city, network name and connection category. It sees the network address during the lookup. Server owners can turn it off.</li>
+    <li><strong>Connection lookup provider</strong> — a free lookup returns coarse country, city, network name and connection category. It sees the network address during the lookup. CTA Verification uses the country in memory for the timezone check and saves only the connection category. It does not save the city, country or network name. Server owners can turn it off.</li>
     <li><strong>Optional premium lookup provider</strong> — only if the server owner configures a key, for stronger VPN and proxy detection.</li>
     <li><strong>Supabase</strong> — PostgreSQL database. Only hashes and coarse data are stored.</li>
     <li>CTA Verification uses no other services and runs no analytics.</li>

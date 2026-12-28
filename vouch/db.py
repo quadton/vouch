@@ -25,6 +25,7 @@ from .models import (
     STATUS_EXPIRED,
     STATUS_RETRY,
     STATUS_REVIEW,
+    strip_location_fields,
 )
 
 UTC = dt.timezone.utc
@@ -415,7 +416,7 @@ class Repository:
             if key not in allowed:
                 continue
             if key == "card":
-                value = dict(value) if value is not None else None
+                value = strip_location_fields(dict(value)) if value is not None else None
             elif key == "alt_evidence":
                 value = list(value) if value is not None else []
             args.append(value)
@@ -700,7 +701,7 @@ class Repository:
                     actor_id,
                     actor_name,
                     str(row["discord_id"]),
-                    {"verification_id": str(vid), "note": note, "card": row["card"]},
+                    {"verification_id": str(vid), "note": note, "card": strip_location_fields(row["card"])},
                 )
                 return dict(row)
 
@@ -830,7 +831,7 @@ class Repository:
                         "verification_id": str(vid),
                         "note": note,
                         "flagged_linked_accounts": flagged,
-                        "card": v["card"],
+                        "card": strip_location_fields(v["card"]),
                     },
                 )
                 result = dict(row)

@@ -14,7 +14,7 @@ This server uses Vouch to check new members for alt accounts, VPNs, proxies and 
 - Keyed HMAC hashes of your IP address, a subnet range (policy depends on network type; default /24 IPv4 or /64 IPv6), and your browser and device fingerprints. A hash cannot be turned back into your IP or fingerprint without the secret pepper key that stays on the server.
 - Versioned anti-alt observations: keyed digests of separated browser, device, rendering, session and network signals (for example screen class, platform, browser family, hardware class, Canvas/WebGL presence/context and privacy/automation flags). Each observation has an algorithm version and an expiry. Raw user-agent strings, raw Canvas/WebGL output and raw screen/language/hardware values are not stored in these observations.
 - Historical relationship records derived from those observations: related account IDs, relationship category, confidence, occurrence count, first/last seen and expiry, used to check repeated behavior and reassess old evidence. Old evidence decays and is ignored after expiry; an old algorithm version cannot by itself cause a strong alt decision.
-- Coarse network data: country, city, network name (ASN) and network classifications such as VPN, proxy, Tor, hosting, mobile carrier or residential ISP.
+- Connection classifications such as VPN, proxy, Tor, hosting, mobile carrier or residential ISP. The lookup provider also returns country, city and network name, but Vouch does not store them; the country is used in memory only for the timezone check.
 - If a confirmed VPN, proxy or Tor connection ends verification, no IP, subnet or fingerprint hashes are saved for that attempt.
 - Your Discord account age, the invite you used, and whether your browser timezone matches your IP country.
 
@@ -29,7 +29,7 @@ To confirm you are a real member, to keep out ban evaders and alt accounts, and 
 ### How long we keep it
 
 - Hashes of IP, subnet and device fingerprint, plus anti-alt observations and relationship history: [90] days after your last verification or after the observation expiry, then deleted.
-- Review cards and coarse network data: [30] days, then deleted.
+- Review cards and connection classifications: [30] days, then deleted. Audit log card snapshots are removed after 90 days; audit decision rows stay.
 - Banned hashes and associated anti-alt evidence: kept for the same retention period; structured verification evidence records (reasons and confidence, not raw signals) are deleted after 180 days. Unreviewed review cards expire automatically.
 - Temporary retry states store no hashes; a later successful check can complete them.
 - Expired OAuth state records are deleted.
@@ -37,7 +37,7 @@ To confirm you are a real member, to keep out ban evaders and alt accounts, and 
 
 ### Who can see it
 
-- Moderators of this server see profile cards (clean percentage, signals, coarse location). They never see raw IPs or raw fingerprints.
+- Moderators of this server see profile cards (clean percentage, signals, connection classification). They never see your city, country, network name, raw IPs or raw fingerprints.
 - Vouch sends your public IP to the network-intelligence providers configured by this server: [IPQualityScore, if enabled] (VPN/proxy/Tor detection), [IPinfo, if enabled, Plus/Max plan] (privacy fields), [MaxMind, if enabled] (anonymizer traits), [IP2Proxy, if enabled] (proxy type), and [ip-api.com, if enabled] for coarse location/network hints. Private, loopback, reserved and documentation addresses are never sent to external providers.
 - Local Tor exit-list and hosting/cloud range datasets are bundled with the service and refreshed from the Tor Project, Amazon AWS and Google Cloud published range files.
 - Data is stored in a PostgreSQL database hosted by [Supabase, region].

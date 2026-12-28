@@ -1,6 +1,6 @@
 -- Vouch initial schema (PostgreSQL 13+, Supabase compatible)
 -- Raw IPs, emails and raw device fingerprints never appear in this schema.
--- Only HMAC-SHA256 hashes and coarse data (country, city, ASN, flags) are stored.
+-- Only HMAC-SHA256 hashes and coarse connection flags are stored.
 
 create table if not exists guilds (
     id                          bigint primary key,
