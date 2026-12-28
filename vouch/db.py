@@ -404,6 +404,10 @@ class Repository:
             "expires_at",
             "rejection_code",
             "enforced",
+            "alt_decision",
+            "alt_confidence",
+            "alt_risk",
+            "alt_evidence",
         }
         sets: list[str] = []
         args: list[Any] = []
@@ -412,6 +416,8 @@ class Repository:
                 continue
             if key == "card":
                 value = dict(value) if value is not None else None
+            elif key == "alt_evidence":
+                value = list(value) if value is not None else []
             args.append(value)
             sets.append(f"{key} = ${len(args)}")
         if not sets:
