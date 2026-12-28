@@ -94,7 +94,7 @@ async def issue_verify_link(
 
     When notify is true, the link goes by DM only. If DMs are closed, a public
     notice is posted WITHOUT the URL. The member then clicks the Verify button
-    or runs /vouch verify to get the link in a private ephemeral reply.
+    or runs /cta verify to get the link in a private ephemeral reply.
     """
     raw_token = new_token()
     t_hash = token_hash(settings.session_secret, raw_token)
@@ -142,7 +142,7 @@ async def issue_verify_link(
                     description=(
                         f"{member.mention}, your direct messages are closed, so your link was not sent here.\n\n"
                         "Open the verification panel in this channel and click **Verify**, "
-                        "or run `/vouch verify`. The link is shown only to you."
+                        "or run `/cta verify`. The link is shown only to you."
                     ),
                     color=ACCENT,
                 )
@@ -191,7 +191,7 @@ class VerifyPanelView(discord.ui.View):
         guild_row = await self.repo.get_guild(guild.id)
         if not guild_row or not guild_row.get("verified_role_id"):
             await interaction.response.send_message(
-                "Verification is not set up here yet. Ask a moderator to run /vouch verification setup.",
+                "Verification is not set up here yet. Ask a moderator to run /cta verification setup.",
                 ephemeral=True,
             )
             return
@@ -564,7 +564,7 @@ class VouchBot(commands.Bot):
 # Shared command helpers
 # ---------------------------------------------------------------------------
 
-vouch_group = app_commands.Group(name="vouch", description="CTA Verification controls")
+vouch_group = app_commands.Group(name="cta", description="CTA Verification controls")
 verification_group = app_commands.Group(name="verification", description="Verification setup, panels and statistics", parent=vouch_group)
 security_group = app_commands.Group(name="security", description="Security rules, blocked users and exemptions", parent=vouch_group)
 logging_group = app_commands.Group(name="logging", description="Event logging channels, categories and retention", parent=vouch_group)
@@ -607,7 +607,7 @@ async def _guild_configured(interaction: discord.Interaction, guild: discord.Gui
     bot: VouchBot = interaction.client  # type: ignore[assignment]
     row = await bot.repo.get_guild(guild.id)
     if not row or not row.get("verified_role_id"):
-        await _error(interaction, "Verification is not set up here yet. Run `/vouch verification setup` first.")
+        await _error(interaction, "Verification is not set up here yet. Run `/cta verification setup` first.")
         return None, None
     return bot, row
 
@@ -765,7 +765,7 @@ async def vouch_setup(
     embed.add_field(name="Log channel", value=logs.mention if logs else "Not set", inline=True)
     embed.add_field(
         name="Next step",
-        value="Run `/vouch verification panel` in your verify channel. Then check `/vouch verification test`.",
+        value="Run `/cta verification panel` in your verify channel. Then check `/cta verification test`.",
         inline=False,
     )
     await interaction.response.send_message(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
@@ -785,7 +785,7 @@ async def vouch_panel(interaction: discord.Interaction):
     bot: VouchBot = interaction.client  # type: ignore[assignment]
     row = await bot.repo.get_guild(guild.id)
     if not row or not row.get("verified_role_id"):
-        await interaction.response.send_message("Run `/vouch verification setup` first.", ephemeral=True)
+        await interaction.response.send_message("Run `/cta verification setup` first.", ephemeral=True)
         return
     channel = interaction.channel
     if channel is None or not callable(getattr(channel, "send", None)):
@@ -813,7 +813,7 @@ async def vouch_link(interaction: discord.Interaction, member: discord.Member):
     bot: VouchBot = interaction.client  # type: ignore[assignment]
     row = await bot.repo.get_guild(guild.id)
     if not row or not row.get("verified_role_id"):
-        await interaction.response.send_message("Run `/vouch verification setup` first.", ephemeral=True)
+        await interaction.response.send_message("Run `/cta verification setup` first.", ephemeral=True)
         return
     if member.bot:
         await _error(interaction, "Bots do not verify.")
@@ -822,7 +822,7 @@ async def vouch_link(interaction: discord.Interaction, member: discord.Member):
     await bot.issue_link(guild, member, None, "mod_link", notify=True)
     await _audit(bot, guild, interaction.user, "verification.link_issued", details={"target_id": member.id})
     await interaction.followup.send(
-        f"A private link was sent to {member.mention} by DM. If their DMs are closed, they can click **Verify** or run `/vouch verify`. The link is never posted publicly.",
+        f"A private link was sent to {member.mention} by DM. If their DMs are closed, they can click **Verify** or run `/cta verify`. The link is never posted publicly.",
         ephemeral=True,
         allowed_mentions=discord.AllowedMentions.none(),
     )
@@ -943,7 +943,7 @@ async def vouch_test(interaction: discord.Interaction):
     checks.append(("Log categories", any(cats.values()), ", ".join(k for k, v in cats.items() if v) or "All categories disabled"))
     embed = discord.Embed(title=f"{BRAND} · Configuration test", color=ACCENT)
     embed.description = "\n".join(f"{'✅' if ok else '⚠️'} **{name}** — {detail}" for name, ok, detail in checks)[:4000]
-    embed.set_footer(text="Run /vouch logging test to send a test event to the log channel.")
+    embed.set_footer(text="Run /cta logging test to send a test event to the log channel.")
     await interaction.response.send_message(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
@@ -1260,7 +1260,7 @@ async def vouch_logging_test(interaction: discord.Interaction):
     channel_id = row.get("log_channel_id")
     channel = guild.get_channel(int(channel_id)) if channel_id else None
     if not isinstance(channel, discord.TextChannel):
-        await _error(interaction, "No usable log channel is set. Run `/vouch logging channel` first.")
+        await _error(interaction, "No usable log channel is set. Run `/cta logging channel` first.")
         return
     embed = discord.Embed(
         title="🧪 Logging test",
@@ -1321,7 +1321,7 @@ async def vouch_config_view(interaction: discord.Interaction):
     bot: VouchBot = interaction.client  # type: ignore[assignment]
     row = await bot.repo.get_guild(guild.id)
     if not row:
-        await _error(interaction, "This server is not configured yet. Run `/vouch verification setup`.")
+        await _error(interaction, "This server is not configured yet. Run `/cta verification setup`.")
         return
     weights = merged_weights(row.get("weights"))
     custom_weights = {k: v for k, v in weights.items() if v != DEFAULT_WEIGHTS.get(k)}
@@ -1636,7 +1636,7 @@ async def vouch_profile_status(interaction: discord.Interaction):
     else:
         embed.add_field(name="Latest attempt", value="No attempt recorded yet", inline=True)
     if not has_role:
-        embed.add_field(name="Get a private link", value="Run `/vouch verify` or click **Verify** on the verification panel.", inline=False)
+        embed.add_field(name="Get a private link", value="Run `/cta verify` or click **Verify** on the verification panel.", inline=False)
     await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
@@ -1751,22 +1751,22 @@ async def vouch_help(interaction: discord.Interaction):
     )
     embed.add_field(
         name="For members",
-        value="`/vouch verify` — get your private link\n`/vouch profile status` — check your status\n`/vouch profile view` — your private profile card\n`/vouch profile history` — your attempts",
+        value="`/cta verify` — get your private link\n`/cta profile status` — check your status\n`/cta profile view` — your private profile card\n`/cta profile history` — your attempts",
         inline=False,
     )
     embed.add_field(
         name="Verification",
-        value="`/vouch verification setup | panel | link | requirements | stats | attempts | test`",
+        value="`/cta verification setup | panel | link | requirements | stats | attempts | test`",
         inline=False,
     )
     embed.add_field(
         name="Security",
-        value="`/vouch security overview | age | detection | events`\n`/vouch security blocklist | block-add | block-remove`\n`/vouch security exempt-list | exempt-add | exempt-remove`",
+        value="`/cta security overview | age | detection | events`\n`/cta security blocklist | block-add | block-remove`\n`/cta security exempt-list | exempt-add | exempt-remove`",
         inline=False,
     )
     embed.add_field(
         name="Logging and configuration",
-        value="`/vouch logging channel | categories | retention | test | events`\n`/vouch config view | set | reset | export | import | history`",
+        value="`/cta logging channel | categories | retention | test | events`\n`/cta config view | set | reset | export | import | history`",
         inline=False,
     )
     embed.set_footer(text="Administrator commands need Manage Server. Private replies are visible only to you.")

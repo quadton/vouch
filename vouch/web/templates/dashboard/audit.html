@@ -15,7 +15,7 @@
           {% for a in rows %}
             <tr>
               <td class="small muted">{{ a.created_at|dt }}</td>
-              <td class="small">{{ a.actor_name or 'vouch' }}{% if a.actor_id %} <span class="muted mono">{{ a.actor_id }}</span>{% endif %}</td>
+              <td class="small">{{ a.actor_name or 'CTA Verification' }}{% if a.actor_id %} <span class="muted mono">{{ a.actor_id }}</span>{% endif %}</td>
               <td class="small"><strong>{{ a.action }}</strong></td>
               <td class="small mono">{{ a.target_id }}</td>
               <td class="small">

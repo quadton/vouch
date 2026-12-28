@@ -26,7 +26,7 @@ The bot is one long-running Python process. It holds `DISCORD_BOT_TOKEN` and is 
 
    Working directory: the repository root. Keep the process count at 1.
 
-5. Start it. On first start the bot applies `migrations/*.sql`, prints `CTA Verification bot online as ...`, and syncs `/vouch` commands.
+5. Start it. On first start the bot applies `migrations/*.sql`, prints `CTA Verification bot online as ...`, and syncs `/cta` commands.
 
 ## What the bot does
 
@@ -43,5 +43,5 @@ The bot is one long-running Python process. It holds `DISCORD_BOT_TOKEN` and is 
 ## Health checks
 
 - Logs show `CTA Verification bot online as <name>` at start.
-- `/vouch verification stats` and `/vouch security overview` show configuration, queue and detection counts. `/vouch help` lists every command group.
+- `/cta verification stats` and `/cta security overview` show configuration, queue and detection counts. `/cta help` lists every command group.
 - If roles are not granted, check that the verified role ID is set and that the bot role is above it.

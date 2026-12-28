@@ -2,7 +2,7 @@
 
 CTA Verification is a privacy-first Discord verification bot. It keeps out alt accounts, VPNs, proxies and ban evaders. It was built as a safer, stronger alternative to Double Counter after the October 2026 breach.
 
-- **Private verification links by design.** Links go only by DM or in an ephemeral Discord reply. The bot never posts a personal verification URL or token in a public channel. If DMs are closed, the member clicks **Verify** or runs `/vouch verify` for a private link.
+- **Private verification links by design.** Links go only by DM or in an ephemeral Discord reply. The bot never posts a personal verification URL or token in a public channel. If DMs are closed, the member clicks **Verify** or runs `/cta verify` for a private link.
 - **Immediate enforcement.** A confirmed VPN, proxy or Tor connection ends verification at once: the link is invalidated, the attempt is rejected, no hashes are saved, no role is granted, no review bypass exists and the decision cannot be appealed. Provider outages and uncertain results do not trigger this rule.
 - **CTA Verification profile cards.** Black-and-silver PNG cards built with Pillow (2x supersampled). Members see their own card; moderators get a separate private view with risk information. Cards never show raw network addresses, fingerprints or provider data.
 - **Structured logging.** Verification, security and admin events are stored in `log_events` and delivered to Discord with retries, category filters, duplicate prevention and configurable retention. Logging failures never crash verification.
@@ -13,7 +13,7 @@ CTA Verification is a privacy-first Discord verification bot. It keeps out alt a
 
 ## How it works
 
-1. A member joins. The bot gives no verified role. It sends a one-time verification link by DM. If DMs are closed, it posts a public notice with no URL. The member gets a private link from the **Verify** panel button or `/vouch verify`.
+1. A member joins. The bot gives no verified role. It sends a one-time verification link by DM. If DMs are closed, it posts a public notice with no URL. The member gets a private link from the **Verify** panel button or `/cta verify`.
 2. The member opens the link and signs in with Discord OAuth2 (`identify`). This proves the account owner. The link is tied to that Discord user ID and works once. The page reads the member's real network address from the request.
 3. The page builds a browser fingerprint locally and posts it once with the browser timezone. The server hashes the network address, the /24 subnet and the fingerprint, runs the checks, builds a profile card and deletes the raw values.
 4. The result is decided:
@@ -124,22 +124,22 @@ For local OAuth, set `OAUTH_REDIRECT_URL=http://localhost:8000/auth/callback` an
 
 ### 6. Set up the server
 
-In Discord, run `/vouch verification setup role:@Verified channel:#verify [logs:#vouch-logs]`. Then run `/vouch verification panel` in your verification channel, and `/vouch verification test` to check roles, channels and logging. You can also set IDs in the dashboard under Settings.
+In Discord, run `/cta verification setup role:@Verified channel:#verify [logs:#cta-logs]`. Then run `/cta verification panel` in your verification channel, and `/cta verification test` to check roles, channels and logging. You can also set IDs in the dashboard under Settings.
 
-Commands are grouped under `/vouch`. `/vouch help` lists everything in Discord. The bot needs the **Message Content** intent off and **Server Members Intent** on, as before. Profile card rendering uses the bundled Roboto font files in `vouch/assets/` (Apache 2.0).
+Commands are grouped under `/cta`. `/cta help` lists everything in Discord. The bot needs the **Message Content** intent off and **Server Members Intent** on, as before. Profile card rendering uses the bundled Roboto font files in `vouch/assets/` (Apache 2.0).
 
 | Group | Commands |
 |---|---|
-| `/vouch` | `verify` (your private link), `help` |
-| `/vouch verification` | `setup`, `panel`, `link`, `requirements`, `stats`, `attempts`, `test` |
-| `/vouch security` | `overview`, `age`, `detection`, `events`, `blocklist`, `block-add`, `block-remove`, `exempt-list`, `exempt-add`, `exempt-remove` |
-| `/vouch logging` | `channel`, `categories`, `retention`, `test`, `events` |
-| `/vouch config` | `view`, `set`, `reset`, `export`, `import`, `history` |
-| `/vouch profile` | `view`, `status`, `history`, `inspect` |
+| `/cta` | `verify` (your private link), `help` |
+| `/cta verification` | `setup`, `panel`, `link`, `requirements`, `stats`, `attempts`, `test` |
+| `/cta security` | `overview`, `age`, `detection`, `events`, `blocklist`, `block-add`, `block-remove`, `exempt-list`, `exempt-add`, `exempt-remove` |
+| `/cta logging` | `channel`, `categories`, `retention`, `test`, `events` |
+| `/cta config` | `view`, `set`, `reset`, `export`, `import`, `history` |
+| `/cta profile` | `view`, `status`, `history`, `inspect` |
 
 Administrator commands require **Manage Server** and reply ephemerally. Destructive actions (reset, remove block, remove exemption, import) ask for confirmation first. Autocomplete helps with config keys, log categories and blocked user IDs. Member commands work across multiple servers and are scoped to the server where you run them.
 
-`/vouch profile view` shows your own private PNG card. `/vouch profile inspect` is moderator-only and shows a private moderator view. `/vouch profile status` and `/vouch profile history` show only your own records unless a moderator asks for another member.
+`/cta profile view` shows your own private PNG card. `/cta profile inspect` is moderator-only and shows a private moderator view. `/cta profile status` and `/cta profile history` show only your own records unless a moderator asks for another member.
 
 ## Deployment
 
@@ -198,7 +198,7 @@ Events are written to `log_events` (deduplicated by key) and delivered by the bo
 - **Security events:** VPN, proxy, Tor, suspicious hosting, suspicious account, account-age restriction, duplicate account, device match, repeated attempts, potential abuse.
 - **Admin events:** configuration changed, panel created, roles changed, logging changed, security settings changed, moderator action, exemption created or removed.
 
-Delivery retries with increasing delay (15s, 30s, 60s, ... up to 5 attempts). A disabled category is marked delivered without sending. A missing channel or Discord error never affects verification. Retention is set per server with `/vouch logging retention` (default 30 days). Logging configuration is in `migrations/002_cta_upgrade.sql` and applies automatically on bot start.
+Delivery retries with increasing delay (15s, 30s, 60s, ... up to 5 attempts). A disabled category is marked delivered without sending. A missing channel or Discord error never affects verification. Retention is set per server with `/cta logging retention` (default 30 days). Logging configuration is in `migrations/002_cta_upgrade.sql` and applies automatically on bot start.
 
 JSON API (moderator session, writes need `X-CSRF-Token`): `/api/health`, `/api/guilds`, `/api/guilds/{id}/queue`, `/api/guilds/{id}/settings` (GET/PUT), `/api/guilds/{id}/audit`, `/api/guilds/{id}/banned`, `/api/guilds/{id}/appeals`, `POST /api/guilds/{id}/queue/{vid}/approve`, `POST /api/guilds/{id}/queue/{vid}/confirm-alt`, `POST /api/guilds/{id}/appeals/{aid}/approve|deny`.
 
@@ -212,7 +212,7 @@ JSON API (moderator session, writes need `X-CSRF-Token`): `/api/health`, `/api/g
 
 ## Renaming
 
-"Vouch" is a working name. It appears in templates (`vouch/web/templates`), the OAuth app name (Discord portal), the DM and channel text in `vouch/bot/bot.py`, and the docs. Search and replace as needed.
+The Discord command group is `/cta`. User-facing text uses the name CTA Verification. The OAuth app name in the Discord Developer Portal must be changed there. Internal Python package, file paths and test helper names still use `vouch`.
 
 ## Documentation
 
