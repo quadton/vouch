@@ -12,6 +12,7 @@ from typing import Any, Iterable
 
 import asyncpg
 
+from .anti_alt.models import FingerprintObservation, NetworkObservation, RelationshipRecord
 from .models import (
     HASH_KIND_FINGERPRINT,
     HASH_KIND_IP,
@@ -27,6 +28,23 @@ from .models import (
 )
 
 UTC = dt.timezone.utc
+
+
+def _primary_evidence_category(evidence: list[dict[str, Any]]) -> str:
+    """Strongest evidence category for the evidence-category index."""
+    best = ""
+    best_confidence = -1.0
+    for item in evidence or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            confidence = float(item.get("confidence") or 0.0)
+        except (TypeError, ValueError):
+            confidence = 0.0
+        if confidence > best_confidence:
+            best_confidence = confidence
+            best = str(item.get("category") or "")[:32]
+    return best
 
 
 def _now() -> dt.datetime:
@@ -1275,6 +1293,361 @@ class Repository:
             )
         return {r["event_type"]: int(r["n"]) for r in rows}
 
+    # --------------------------------------------------- anti-alt engine storage
+    async def find_candidate_fingerprint_observations(
+        self,
+        guild_id: int,
+        exclude_discord_id: int,
+        signal_digests: dict[str, str],
+        device_hashes: list[str],
+        browser_hashes: list[str],
+        now: dt.datetime,
+        limit: int = 250,
+    ) -> list[dict[str, Any]]:
+        """Find other-account observations sharing at least one signal digest.
+
+        Uses the fingerprint_signal_index lookup index instead of scanning the
+        whole observation table.
+        """
+        keys = [str(key) for key in signal_digests.keys()][:64]
+        digests = [str(signal_digests[key]) for key in keys]
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                select o.*
+                from fingerprint_observations o
+                where o.guild_id = $1
+                  and o.discord_id <> $2
+                  and o.expires_at > $3
+                  and (
+                        o.device_hash = any($6::text[])
+                     or o.browser_hash = any($7::text[])
+                     or exists (
+                            select 1
+                            from fingerprint_signal_index i
+                            where i.observation_id = o.id
+                              and i.guild_id = $1
+                              and (i.signal_key, i.digest) in (
+                                  select k, d from unnest($4::text[], $5::text[]) as t(k, d)
+                              )
+                        )
+                  )
+                order by o.observed_at desc
+                limit $8
+                """,
+                guild_id,
+                exclude_discord_id,
+                now,
+                keys,
+                digests,
+                list(device_hashes or []),
+                list(browser_hashes or []),
+                max(1, int(limit)),
+            )
+        return [dict(r) for r in rows]
+
+    async def find_network_overlap_observations(
+        self,
+        guild_id: int,
+        exclude_discord_id: int,
+        ip_hash: str,
+        subnet_hash: str,
+        now: dt.datetime,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        if not ip_hash and not subnet_hash:
+            return []
+        rows = await self.pool.fetch(
+            """
+            select * from network_observations
+            where guild_id = $1 and discord_id <> $2 and expires_at > $3
+              and (
+                    ($4 <> '' and ip_hash = $4)
+                 or ($5 <> '' and subnet_hash = $5)
+              )
+            order by observed_at desc
+            limit $6
+            """,
+            guild_id,
+            exclude_discord_id,
+            now,
+            ip_hash or "",
+            subnet_hash or "",
+            max(1, int(limit)),
+        )
+        return [dict(r) for r in rows]
+
+    async def get_account_statuses(
+        self, guild_id: int, discord_ids: Iterable[int]
+    ) -> dict[int, str]:
+        ids = [int(i) for i in {int(x) for x in discord_ids if int(x) > 0}]
+        if not ids:
+            return {}
+        out: dict[int, str] = {}
+        rank = {"banned": 4, "verified": 3, "review": 2, "blocked": 1}
+
+        def merge(account_id: int, status: str) -> None:
+            existing = out.get(account_id, "unknown")
+            if rank.get(status, 0) > rank.get(existing, 0):
+                out[account_id] = status
+
+        async with self.pool.acquire() as conn:
+            banned = await conn.fetch(
+                "select discord_id from banned_accounts where guild_id = $1 and discord_id = any($2::bigint[])",
+                guild_id,
+                ids,
+            )
+            for row in banned:
+                merge(int(row["discord_id"]), "banned")
+            rows = await conn.fetch(
+                """
+                select distinct on (discord_id) discord_id, status
+                from verifications
+                where guild_id = $1 and discord_id = any($2::bigint[])
+                order by discord_id, created_at desc, updated_at desc
+                """,
+                guild_id,
+                ids,
+            )
+            for row in rows:
+                status = str(row["status"] or "unknown")
+                if status == "approved":
+                    merge(int(row["discord_id"]), "verified")
+                elif status in ("banned", "review", "blocked"):
+                    merge(int(row["discord_id"]), status)
+            hashes = await conn.fetch(
+                """
+                select discord_id, status
+                from identity_hashes
+                where guild_id = $1 and discord_id = any($2::bigint[])
+                """,
+                guild_id,
+                ids,
+            )
+            for row in hashes:
+                status = str(row["status"] or "")
+                if status in ("banned", "verified", "review"):
+                    merge(int(row["discord_id"]), status)
+        return out
+
+    async def list_account_relationships(
+        self,
+        guild_id: int,
+        discord_id: int,
+        now: dt.datetime | None = None,
+        include_expired: bool = False,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        now = now or _now()
+        if include_expired:
+            rows = await self.pool.fetch(
+                """
+                select * from account_relationships
+                where guild_id = $1 and discord_id = $2 and is_current = true
+                order by last_seen_at desc
+                limit $3
+                """,
+                guild_id,
+                discord_id,
+                limit,
+            )
+        else:
+            rows = await self.pool.fetch(
+                """
+                select * from account_relationships
+                where guild_id = $1 and discord_id = $2 and is_current = true
+                  and expires_at > $3
+                order by last_seen_at desc
+                limit $4
+                """,
+                guild_id,
+                discord_id,
+                now,
+                limit,
+            )
+        return [dict(r) for r in rows]
+
+    async def save_verification_evidence(
+        self,
+        guild_id: int,
+        verification_id: Any,
+        discord_id: int,
+        decision: str,
+        correlation_confidence: float,
+        account_risk: int,
+        evidence: list[dict[str, Any]],
+    ) -> None:
+        primary_category = _primary_evidence_category(evidence)
+        await self.pool.execute(
+            """
+            insert into verification_evidence
+                (guild_id, verification_id, discord_id, decision, primary_category,
+                 correlation_confidence, account_risk, evidence)
+            values ($1, $2, $3, $4, $5, $6, $7, $8)
+            """,
+            guild_id,
+            _as_uuid(verification_id),
+            discord_id,
+            decision,
+            primary_category,
+            max(0.0, min(1.0, float(correlation_confidence))),
+            int(account_risk),
+            evidence,
+        )
+
+    async def record_anti_alt_result(
+        self,
+        *,
+        guild_id: int,
+        discord_id: int,
+        verification_id: Any,
+        fingerprint_observation: FingerprintObservation | None,
+        network_observation: NetworkObservation | None,
+        relationships: list[dict[str, Any]],
+        decision: str,
+        correlation_confidence: float,
+        account_risk: int,
+        evidence: list[dict[str, Any]],
+        now: dt.datetime | None = None,
+    ) -> None:
+        """Persist observations, relationships and evidence in one transaction.
+
+        Partial writes are rolled back if any insert fails. Concurrent checks
+        for the same verification cannot create duplicate observations.
+        """
+        now = now or _now()
+        vid = _as_uuid(verification_id) if verification_id else None
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                if fingerprint_observation is not None:
+                    obs = fingerprint_observation
+                    inserted = await conn.fetchrow(
+                        """
+                        insert into fingerprint_observations
+                            (guild_id, discord_id, verification_id, algorithm_version,
+                             browser_hash, device_hash, session_hash, signals,
+                             privacy_flags, automation_flags, observed_at, expires_at)
+                        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                        on conflict (guild_id, discord_id, verification_id, algorithm_version, device_hash)
+                        where verification_id is not null do nothing
+                        returning id
+                        """,
+                        guild_id,
+                        discord_id,
+                        vid,
+                        obs.algorithm_version,
+                        obs.browser_hash,
+                        obs.device_hash,
+                        obs.session_hash,
+                        {k: v.to_dict() for k, v in obs.signals.items()},
+                        list(obs.privacy_flags),
+                        list(obs.automation_flags),
+                        obs.observed_at or now,
+                        obs.expires_at or (now + dt.timedelta(days=90)),
+                    )
+                    if inserted is not None:
+                        obs_id = int(inserted["id"])
+                        for key, value in obs.signals.items():
+                            if not value.digest:
+                                continue
+                            await conn.execute(
+                                """
+                                insert into fingerprint_signal_index
+                                    (observation_id, guild_id, signal_key, digest)
+                                values ($1, $2, $3, $4)
+                                on conflict (observation_id, signal_key) do nothing
+                                """,
+                                obs_id,
+                                guild_id,
+                                key[:64],
+                                value.digest,
+                            )
+                if network_observation is not None:
+                    net = network_observation
+                    await conn.execute(
+                        """
+                        insert into network_observations
+                            (guild_id, discord_id, verification_id, ip_hash, subnet_hash,
+                             network_type, observed_at, expires_at)
+                        values ($1, $2, $3, $4, $5, $6, $7, $8)
+                        on conflict (guild_id, discord_id, verification_id, ip_hash)
+                        where verification_id is not null do nothing
+                        """,
+                        guild_id,
+                        discord_id,
+                        vid,
+                        net.ip_hash,
+                        net.subnet_hash,
+                        net.network_type[:64],
+                        net.observed_at or now,
+                        net.expires_at or (now + dt.timedelta(days=90)),
+                    )
+                for row in relationships or []:
+                    related = int(row.get("related_discord_id") or 0)
+                    if not related or related == int(discord_id):
+                        continue
+                    last_vid = str(row.get("verification_id") or "")
+                    await conn.execute(
+                        """
+                        insert into account_relationships
+                            (guild_id, discord_id, related_discord_id, relationship_type,
+                             category, strength, confidence, reliability, occurrences,
+                             reason, fingerprint_version, evidence, verification_id,
+                             last_verification_id, first_seen_at, last_seen_at, expires_at, is_current)
+                        values ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10, $11, $12, $13, $14, $15, $16, true)
+                        on conflict (guild_id, discord_id, related_discord_id, relationship_type)
+                        do update set
+                            category = excluded.category,
+                            strength = excluded.strength,
+                            confidence = greatest(account_relationships.confidence, excluded.confidence),
+                            reliability = greatest(account_relationships.reliability, excluded.reliability),
+                            occurrences = account_relationships.occurrences + case
+                                when account_relationships.last_verification_id <> excluded.last_verification_id then 1
+                                else 0 end,
+                            reason = excluded.reason,
+                            fingerprint_version = excluded.fingerprint_version,
+                            evidence = excluded.evidence,
+                            verification_id = excluded.verification_id,
+                            last_verification_id = excluded.last_verification_id,
+                            first_seen_at = least(account_relationships.first_seen_at, excluded.first_seen_at),
+                            last_seen_at = greatest(account_relationships.last_seen_at, excluded.last_seen_at),
+                            expires_at = greatest(account_relationships.expires_at, excluded.expires_at),
+                            is_current = true
+                        """,
+                        guild_id,
+                        discord_id,
+                        related,
+                        str(row.get("relationship_type") or "unknown")[:64],
+                        str(row.get("category") or "")[:32],
+                        str(row.get("strength") or "weak")[:16],
+                        max(0.0, min(1.0, float(row.get("confidence") or 0.0))),
+                        max(0.0, min(1.0, float(row.get("reliability") or 0.0))),
+                        str(row.get("reason") or "")[:500],
+                        str(row.get("fingerprint_version") or "")[:32],
+                        dict(row.get("evidence") or {}),
+                        vid,
+                        last_vid[:64],
+                        row.get("first_seen_at") or now,
+                        row.get("last_seen_at") or now,
+                        row.get("expires_at") or (now + dt.timedelta(days=90)),
+                    )
+                await conn.execute(
+                    """
+                    insert into verification_evidence
+                        (guild_id, verification_id, discord_id, decision, primary_category,
+                         correlation_confidence, account_risk, evidence)
+                    values ($1, $2, $3, $4, $5, $6, $7, $8)
+                    """,
+                    guild_id,
+                    vid,
+                    discord_id,
+                    decision,
+                    _primary_evidence_category(list(evidence or [])),
+                    max(0.0, min(1.0, float(correlation_confidence))),
+                    int(account_risk),
+                    list(evidence or []),
+                )
+
     # ------------------------------------------------------------------ cleanup
     async def cleanup(self, now: dt.datetime | None = None) -> dict[str, int]:
         """Delete expired data. Safe to run often (bot runs it every 15 minutes)."""
@@ -1285,6 +1658,20 @@ class Repository:
                 # 1. Expired hashes
                 r = await conn.execute("delete from identity_hashes where expires_at <= $1", now)
                 counts["hashes_deleted"] = int(r.split()[-1])
+                # Anti-alt observations, relationships and evidence retention.
+                r = await conn.execute("delete from fingerprint_observations where expires_at <= $1", now)
+                counts["fingerprint_observations_deleted"] = int(r.split()[-1])
+                r = await conn.execute("delete from network_observations where expires_at <= $1", now)
+                counts["network_observations_deleted"] = int(r.split()[-1])
+                r = await conn.execute(
+                    "delete from account_relationships where expires_at <= $1", now
+                )
+                counts["relationships_deleted"] = int(r.split()[-1])
+                r = await conn.execute(
+                    "delete from verification_evidence where created_at < $1::timestamptz - interval '180 days'",
+                    now,
+                )
+                counts["verification_evidence_deleted"] = int(r.split()[-1])
 
                 # 2. Expired tokens (used or not, one day after expiry)
                 r = await conn.execute(

@@ -18,6 +18,18 @@ from dataclasses import dataclass
 from typing import Any
 
 from .alt_detection import AltInput, assess_alt
+from .anti_alt.config import AntiAltConfig
+from .anti_alt.correlation import (
+    DECISION_LOW_RISK,
+    DECISION_MANUAL_REVIEW,
+    DECISION_STRONG_ALT_EVIDENCE,
+)
+from .anti_alt.fingerprint import (
+    derive_fingerprint_hashes,
+    parse_fingerprint_payload,
+)
+from .anti_alt.models import FingerprintObservation, NetworkObservation, RelationshipRecord
+from .anti_alt.pipeline import build_current_observation, evaluate_anti_alt
 from .crypto import (
     device_fingerprint_hash,
     fingerprint_hash as hash_fingerprint,
@@ -87,6 +99,7 @@ from .scoring import (
     VERDICT_REVIEW,
     CheckContext,
     ScoreResult,
+    name_similarity as score_name_similarity,
     score_context,
 )
 
@@ -125,6 +138,7 @@ class CheckInput:
     user_agent: str = ""
     accept_language: str = ""
     fingerprint_version: str = ""
+    fingerprint_data: Any = None
 
 
 @dataclass
@@ -292,6 +306,14 @@ async def perform_check(
     username = user.get("username") or ""
 
     # 1. Validate and hash immediately. Raw values stay local only.
+    anti_config = AntiAltConfig.from_settings(settings)
+    parsed_fp = parse_fingerprint_payload(
+        inp.fingerprint_data,
+        user_agent=inp.user_agent or "",
+        accept_language=inp.accept_language or "",
+        timezone=inp.browser_timezone,
+        fingerprint_version=inp.fingerprint_version or "",
+    )
     raw_ip_error = False
     try:
         raw_ip = normalize_ip(inp.raw_ip)
@@ -340,13 +362,33 @@ async def perform_check(
     ip_hash, subnet_hash = ip_hashes_with_policy(
         pepper, raw_ip, subnet_policy.prefix_v4, subnet_policy.prefix_v6
     )
-    fp_hash = hash_fingerprint(pepper, inp.fingerprint or "missing")
-    device_hash = device_fingerprint_hash(pepper, inp.device_fingerprint) if inp.device_fingerprint else ""
-    versioned_hash = (
-        versioned_fingerprint_hash(pepper, inp.fingerprint, inp.fingerprint_version)
-        if inp.fingerprint_version and inp.fingerprint
-        else ""
-    )
+    derived_fp: dict[str, Any] | None = None
+    current_observation: FingerprintObservation | None = None
+    structured_active = parsed_fp.weighted
+    if structured_active:
+        # The structured payload is validated, normalized and hashed
+        # server-side. Client-submitted legacy fingerprint strings are not
+        # trusted as authoritative for this path.
+        derived_fp = derive_fingerprint_hashes(pepper, parsed_fp)
+        current_observation = build_current_observation(
+            pepper,
+            parsed_fp,
+            discord_id=discord_id,
+            verification_id=verification_id,
+            now=now,
+            config=anti_config,
+        )
+        fp_hash = str(derived_fp["browser_hash"])
+        device_hash = str(derived_fp["device_hash"])
+        versioned_hash = ""
+    else:
+        fp_hash = hash_fingerprint(pepper, inp.fingerprint or "missing")
+        device_hash = device_fingerprint_hash(pepper, inp.device_fingerprint) if inp.device_fingerprint else ""
+        versioned_hash = (
+            versioned_fingerprint_hash(pepper, inp.fingerprint, inp.fingerprint_version)
+            if inp.fingerprint_version and inp.fingerprint
+            else ""
+        )
 
     ip_candidates: list[str] = []
     subnet_candidates: list[str] = []
@@ -359,6 +401,10 @@ async def perform_check(
             ip_candidates.append(c_ip)
         if c_subnet and c_subnet not in subnet_candidates:
             subnet_candidates.append(c_subnet)
+        if structured_active:
+            # Versioned structured identifiers are matched through observed
+            # signal similarity, not through exact legacy hash matching.
+            continue
         candidates = [
             hash_fingerprint(candidate_pepper, inp.fingerprint or "missing"),
         ]
@@ -494,6 +540,176 @@ async def perform_check(
         join_burst_min=JOIN_BURST_MIN_JOINS,
     )
 
+    # 3b. Provider-independent anti-alt engine. This evaluates internal
+    # device, network, account-history and temporal evidence only.
+    banned_rows: list[dict[str, Any]] = []
+    list_banned_fn = getattr(repo, "list_banned", None)
+    if callable(list_banned_fn):
+        try:
+            banned_rows = await list_banned_fn(guild_id, limit=200)
+        except Exception:
+            banned_rows = []
+    name_sim_map: dict[int, float] = {}
+    for row in banned_rows or []:
+        if not isinstance(row, dict):
+            continue
+        try:
+            related_id = int(row.get("discord_id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if not related_id or related_id == discord_id:
+            continue
+        best_sim = 0.0
+        for candidate_name in (username, user.get("global_name") or ""):
+            if not candidate_name:
+                continue
+            for banned_name in (row.get("username") or "", row.get("display_name") or ""):
+                if not banned_name:
+                    continue
+                value = score_name_similarity(candidate_name, banned_name)
+                if value > best_sim:
+                    best_sim = value
+        if best_sim >= 0.80:
+            name_sim_map[related_id] = round(best_sim, 4)
+
+    prior_verifications = 0
+    prior_blocks = 0
+    prior_bans = 0
+    list_ver_fn = getattr(repo, "list_verifications_by_discord", None)
+    if callable(list_ver_fn):
+        try:
+            prior_rows = await list_ver_fn(discord_id, limit=20)
+        except Exception:
+            prior_rows = []
+        for row in prior_rows or []:
+            if not isinstance(row, dict) or int(row.get("guild_id") or 0) != guild_id:
+                continue
+            if str(row.get("id")) == str(verification_id):
+                continue
+            prior_verifications += 1
+            if row.get("status") == STATUS_BLOCKED:
+                prior_blocks += 1
+            elif row.get("status") == "banned":
+                prior_bans += 1
+
+    candidate_observations: list[FingerprintObservation] = []
+    if current_observation is not None and derived_fp is not None and not intel_invalid:
+        finder = getattr(repo, "find_candidate_fingerprint_observations", None)
+        if callable(finder):
+            try:
+                candidate_rows = await finder(
+                    guild_id,
+                    discord_id,
+                    derived_fp.get("signal_digests") or {},
+                    [str(derived_fp.get("device_hash") or "")],
+                    [str(derived_fp.get("browser_hash") or "")],
+                    now,
+                    anti_config.max_candidate_observations,
+                )
+            except Exception:
+                candidate_rows = []
+            candidate_observations = [
+                FingerprintObservation.from_row(row)
+                for row in candidate_rows or []
+                if isinstance(row, dict)
+            ]
+
+    network_history: list[NetworkObservation] = []
+    if not intel_invalid and not suppress_network_matches:
+        net_hist_fn = getattr(repo, "find_network_overlap_observations", None)
+        if callable(net_hist_fn):
+            try:
+                net_rows = await net_hist_fn(guild_id, discord_id, ip_hash, subnet_hash, now, 200)
+            except Exception:
+                net_rows = []
+            network_history = [
+                NetworkObservation.from_row(row)
+                for row in net_rows or []
+                if isinstance(row, dict)
+            ]
+
+    relationship_history: list[RelationshipRecord] = []
+    rel_list_fn = getattr(repo, "list_account_relationships", None)
+    if callable(rel_list_fn):
+        try:
+            rel_rows = await rel_list_fn(guild_id, discord_id, now)
+        except Exception:
+            rel_rows = []
+        relationship_history = [
+            RelationshipRecord.from_row(row)
+            for row in rel_rows or []
+            if isinstance(row, dict)
+        ]
+
+    related_ids: set[int] = set()
+    for observation in candidate_observations:
+        if observation.discord_id:
+            related_ids.add(int(observation.discord_id))
+    for observation in network_history:
+        if observation.discord_id:
+            related_ids.add(int(observation.discord_id))
+    for matches in (ip_matches, subnet_matches, fp_matches):
+        for row in matches:
+            try:
+                related_id = int(row.get("discord_id") or 0)
+            except (TypeError, ValueError):
+                continue
+            if related_id:
+                related_ids.add(related_id)
+    related_ids.update(int(key) for key in name_sim_map.keys() if int(key) > 0)
+    related_ids.discard(discord_id)
+    statuses_map: dict[int, str] = {}
+    status_fn = getattr(repo, "get_account_statuses", None)
+    if callable(status_fn) and related_ids:
+        try:
+            statuses_map = {
+                int(k): str(v)
+                for k, v in (await status_fn(guild_id, sorted(related_ids)) or {}).items()
+            }
+        except Exception:
+            statuses_map = {}
+
+    legacy_fp_matches = [
+        row for row in fp_matches if str(row.get("fingerprint_version") or "") != "3"
+    ]
+    versioned_fp_matches = [
+        row for row in fp_matches if str(row.get("fingerprint_version") or "") == "3"
+    ]
+    anti_eval = evaluate_anti_alt(
+        config=anti_config,
+        now=now,
+        guild_id=guild_id,
+        discord_id=discord_id,
+        verification_id=verification_id,
+        parsed=parsed_fp,
+        current_observation=current_observation,
+        candidate_observations=candidate_observations,
+        statuses=statuses_map,
+        legacy_device_matches=legacy_fp_matches,
+        versioned_device_matches=versioned_fp_matches,
+        ip_matches=ip_matches,
+        subnet_matches=subnet_matches,
+        network_history=network_history,
+        relationships=relationship_history,
+        name_similarity=name_sim_map,
+        current_ip_hash=ip_hash,
+        current_subnet_hash=subnet_hash,
+        network_types=network_categories,
+        dominant_network_type=sorted(network_categories)[0] if network_categories else "",
+        account_age_days=age_days,
+        default_avatar=is_default_avatar,
+        repeated_attempts=int(verification.get("attempts") or 0),
+        invite_burst=recent_joins,
+        recent_ip_accounts=recent_ip_accounts,
+        prior_verifications=prior_verifications,
+        prior_blocks=prior_blocks,
+        prior_bans=prior_bans,
+    )
+    anti = anti_eval.result
+    engine_blocks = anti.decision == DECISION_STRONG_ALT_EVIDENCE
+    engine_manual = anti.decision == DECISION_MANUAL_REVIEW
+    engine_reviews = anti.requires_review and anti.decision != DECISION_LOW_RISK
+
     # 4. Alt correlation and decision policy.
     fired_keys = {h.key for h in result.hits}
     alt = assess_alt(
@@ -557,7 +773,7 @@ async def perform_check(
         reason_code = "invalid_input"
         rejection_code = "invalid_input"
         review_reason = "Could not read the network connection"
-    elif intel_pending:
+    elif intel_pending and not engine_blocks:
         if failure_policy == "block":
             status = STATUS_BLOCKED
             verdict = VERDICT_BLOCK
@@ -587,9 +803,28 @@ async def perform_check(
         rejection_code = "account_age"
         enforced = True
         review_reason = f"Account age below server minimum ({min_age_days} days)"
+    elif engine_blocks:
+        # The provider-independent engine found strong independent evidence.
+        # This works even when network intelligence is unavailable.
+        status = STATUS_BLOCKED
+        verdict = VERDICT_BLOCK
+        reason_code = "blocked"
+        rejection_code = "blocked"
+        review_reason = "Strong correlated account evidence"
     else:
+        engine_review_reason = ""
         if verdict == VERDICT_BLOCK and alt.downgrade_block_to_review:
             verdict = VERDICT_REVIEW
+        if verdict == VERDICT_BLOCK and engine_manual:
+            verdict = VERDICT_REVIEW
+            engine_review_reason = "Conflicting or uncertain account evidence needs manual review"
+        if verdict == VERDICT_PASS and engine_reviews:
+            verdict = VERDICT_REVIEW
+            engine_review_reason = (
+                "Conflicting or uncertain account evidence needs manual review"
+                if engine_manual
+                else "Correlated account evidence needs review"
+            )
         if verdict == VERDICT_PASS and assessment.state == STATE_SUSPICIOUS:
             # Suspicious provider evidence (probable VPN/proxy/residential proxy)
             # follows the review policy, never a mandatory VPN rejection.
@@ -608,6 +843,8 @@ async def perform_check(
                 review_reason = "Weak network or name evidence needs review"
             if linked:
                 review_reason = "Linked to an existing account"
+            if engine_review_reason:
+                review_reason = engine_review_reason
         else:
             status = STATUS_BLOCKED
             reason_code = "blocked"
@@ -661,7 +898,9 @@ async def perform_check(
     retention_days = int(guild.get("review_retention_days", 30))
     coarse_expires = now + dt.timedelta(days=retention_days)
     hash_expires = now + dt.timedelta(days=int(guild.get("hash_retention_days", 90)))
-    fp_hashes = [value for value in (fp_hash, device_hash, versioned_hash) if value]
+    # Structured v3 identifiers live in versioned observations and are matched
+    # through weighted similarity, never through exact legacy hash matching.
+    fp_hashes = [] if structured_active else [value for value in (fp_hash, device_hash, versioned_hash) if value]
     hashes = {
         HASH_KIND_IP: ip_hash,
         HASH_KIND_SUBNET: subnet_hash,
@@ -688,6 +927,10 @@ async def perform_check(
         "enforced": enforced,
         "coarse_expires_at": coarse_expires,
         "expires_at": coarse_expires,
+        "alt_decision": anti.decision,
+        "alt_confidence": round(float(anti.correlation_confidence), 4),
+        "alt_risk": int(anti.account_risk),
+        "alt_evidence": [record.to_dict() for record in anti.evidence],
     }
     avoid_hashes = prohibited or intel_invalid or intel_pending_decision
     if avoid_hashes:
@@ -704,6 +947,51 @@ async def perform_check(
         **verification,
         **update_fields,
     }
+
+    # 6b. Persist structured evidence and historical observations. A storage
+    # failure must not crash the member check; the transaction keeps partial
+    # writes out of the database.
+    evidence_dicts = [record.to_dict() for record in anti.evidence]
+    if avoid_hashes:
+        save_evidence_fn = getattr(repo, "save_verification_evidence", None)
+        if callable(save_evidence_fn):
+            try:
+                await save_evidence_fn(
+                    guild_id,
+                    verification_id,
+                    discord_id,
+                    anti.decision,
+                    anti.correlation_confidence,
+                    anti.account_risk,
+                    evidence_dicts,
+                )
+            except Exception:
+                pass
+    else:
+        record_fn = getattr(repo, "record_anti_alt_result", None)
+        if callable(record_fn):
+            try:
+                relationship_rows = anti_eval.relationship_upserts(
+                    guild_id=guild_id,
+                    discord_id=discord_id,
+                    verification_id=verification_id,
+                    now=now,
+                )
+                await record_fn(
+                    guild_id=guild_id,
+                    discord_id=discord_id,
+                    verification_id=verification_id,
+                    fingerprint_observation=current_observation,
+                    network_observation=anti_eval.network_observation,
+                    relationships=relationship_rows,
+                    decision=anti.decision,
+                    correlation_confidence=anti.correlation_confidence,
+                    account_risk=anti.account_risk,
+                    evidence=evidence_dicts,
+                    now=now,
+                )
+            except Exception:
+                pass
 
     if prohibited:
         # Invalidate every live link for this member in this server so a refresh

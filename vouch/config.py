@@ -110,6 +110,28 @@ class Settings:
     oauth_window_seconds: int = 60
     appeal_rate_limit: int = 5
     appeal_window_seconds: int = 300
+    # Provider-independent anti-alt engine calibration (all optional)
+    anti_alt_similarity_target_points: float = 60.0
+    anti_alt_similarity_common_factor: float = 0.15
+    anti_alt_similarity_privacy_factor: float = 0.25
+    anti_alt_similarity_strong_threshold: float = 0.70
+    anti_alt_similarity_moderate_threshold: float = 0.45
+    anti_alt_similarity_weak_threshold: float = 0.25
+    anti_alt_suspicious_threshold: float = 0.22
+    anti_alt_high_risk_threshold: float = 0.45
+    anti_alt_strong_threshold: float = 0.68
+    anti_alt_meaningful_category: float = 0.25
+    anti_alt_strong_device_min: float = 0.45
+    anti_alt_account_support_min: float = 0.25
+    anti_alt_history_half_life_days: float = 45.0
+    anti_alt_history_max_age_days: float = 90.0
+    anti_alt_legacy_device_cap: float = 0.40
+    anti_alt_conflict_device_multiplier: float = 0.70
+    anti_alt_manipulation_cap: float = 0.50
+    anti_alt_fingerprint_history_days: int = 90
+    anti_alt_network_history_days: int = 90
+    anti_alt_relationship_days: int = 90
+    anti_alt_max_candidates: int = 250
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -170,6 +192,27 @@ class Settings:
             oauth_window_seconds=_int("OAUTH_WINDOW_SECONDS", 60),
             appeal_rate_limit=_int("APPEAL_RATE_LIMIT", 5),
             appeal_window_seconds=_int("APPEAL_WINDOW_SECONDS", 300),
+            anti_alt_similarity_target_points=_float("ANTI_ALT_SIMILARITY_TARGET_POINTS", 60.0),
+            anti_alt_similarity_common_factor=_float("ANTI_ALT_SIMILARITY_COMMON_FACTOR", 0.15),
+            anti_alt_similarity_privacy_factor=_float("ANTI_ALT_SIMILARITY_PRIVACY_FACTOR", 0.25),
+            anti_alt_similarity_strong_threshold=_float("ANTI_ALT_SIMILARITY_STRONG_THRESHOLD", 0.70),
+            anti_alt_similarity_moderate_threshold=_float("ANTI_ALT_SIMILARITY_MODERATE_THRESHOLD", 0.45),
+            anti_alt_similarity_weak_threshold=_float("ANTI_ALT_SIMILARITY_WEAK_THRESHOLD", 0.25),
+            anti_alt_suspicious_threshold=_float("ANTI_ALT_SUSPICIOUS_THRESHOLD", 0.22),
+            anti_alt_high_risk_threshold=_float("ANTI_ALT_HIGH_RISK_THRESHOLD", 0.45),
+            anti_alt_strong_threshold=_float("ANTI_ALT_STRONG_THRESHOLD", 0.68),
+            anti_alt_meaningful_category=_float("ANTI_ALT_MEANINGFUL_CATEGORY", 0.25),
+            anti_alt_strong_device_min=_float("ANTI_ALT_STRONG_DEVICE_MIN", 0.45),
+            anti_alt_account_support_min=_float("ANTI_ALT_ACCOUNT_SUPPORT_MIN", 0.25),
+            anti_alt_history_half_life_days=_float("ANTI_ALT_HISTORY_HALF_LIFE_DAYS", 45.0),
+            anti_alt_history_max_age_days=_float("ANTI_ALT_HISTORY_MAX_AGE_DAYS", 90.0),
+            anti_alt_legacy_device_cap=_float("ANTI_ALT_LEGACY_DEVICE_CAP", 0.40),
+            anti_alt_conflict_device_multiplier=_float("ANTI_ALT_CONFLICT_DEVICE_MULTIPLIER", 0.70),
+            anti_alt_manipulation_cap=_float("ANTI_ALT_MANIPULATION_CAP", 0.50),
+            anti_alt_fingerprint_history_days=_int("ANTI_ALT_FINGERPRINT_HISTORY_DAYS", 90),
+            anti_alt_network_history_days=_int("ANTI_ALT_NETWORK_HISTORY_DAYS", 90),
+            anti_alt_relationship_days=_int("ANTI_ALT_RELATIONSHIP_DAYS", 90),
+            anti_alt_max_candidates=_int("ANTI_ALT_MAX_CANDIDATES", 250),
         )
 
     def require(self, *names: str) -> None:

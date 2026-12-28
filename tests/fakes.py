@@ -24,6 +24,22 @@ def _now() -> dt.datetime:
     return dt.datetime.now(UTC)
 
 
+def _primary_category(evidence: list[dict[str, Any]] | None) -> str:
+    best = ""
+    best_confidence = -1.0
+    for item in evidence or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            confidence = float(item.get("confidence") or 0.0)
+        except (TypeError, ValueError):
+            confidence = 0.0
+        if confidence > best_confidence:
+            best_confidence = confidence
+            best = str(item.get("category") or "")[:32]
+    return best
+
+
 class FakeRepo:
     def __init__(self) -> None:
         self.guilds: dict[int, dict[str, Any]] = {}
@@ -37,6 +53,12 @@ class FakeRepo:
         self.exemptions: dict[tuple[int, int], dict[str, Any]] = {}
         self.log_events: list[dict[str, Any]] = []
         self.oauth_states: dict[str, dict[str, Any]] = {}
+        self.fingerprint_observations: list[dict[str, Any]] = []
+        self.fingerprint_signal_index: list[dict[str, Any]] = []
+        self.network_observations: list[dict[str, Any]] = []
+        self.account_relationships: list[dict[str, Any]] = []
+        self.verification_evidence: list[dict[str, Any]] = []
+        self.fail_next_anti_alt_record = False
         self._appeal_seq = 0
 
     # ---- guilds
@@ -216,6 +238,10 @@ class FakeRepo:
             "expires_at": now + dt.timedelta(days=review_retention_days),
             "rejection_code": "",
             "enforced": False,
+            "alt_decision": "",
+            "alt_confidence": 0.0,
+            "alt_risk": 0,
+            "alt_evidence": [],
         }
         self.verifications[vid] = row
         return copy.deepcopy(row)
@@ -305,6 +331,312 @@ class FakeRepo:
                 h["status"] = status
                 if expires_at:
                     h["expires_at"] = max(h["expires_at"], expires_at)
+
+    # ---- anti-alt engine storage
+    async def find_candidate_fingerprint_observations(
+        self,
+        guild_id: int,
+        exclude_discord_id: int,
+        signal_digests: dict[str, str],
+        device_hashes: list[str],
+        browser_hashes: list[str],
+        now: dt.datetime,
+        limit: int = 250,
+    ) -> list[dict[str, Any]]:
+        wanted = set(signal_digests.values())
+        device_set = set(device_hashes or [])
+        browser_set = set(browser_hashes or [])
+        rows: list[dict[str, Any]] = []
+        for obs in sorted(self.fingerprint_observations, key=lambda o: o["observed_at"], reverse=True):
+            if obs["guild_id"] != guild_id or obs["discord_id"] == exclude_discord_id:
+                continue
+            if obs["expires_at"] <= now:
+                continue
+            signals = obs.get("signals") or {}
+            digests = {
+                (v.get("digest") if isinstance(v, dict) else str(v))
+                for v in signals.values()
+            }
+            if (
+                obs.get("device_hash") in device_set
+                or obs.get("browser_hash") in browser_set
+                or bool(digests & wanted)
+            ):
+                rows.append(copy.deepcopy(obs))
+            if len(rows) >= limit:
+                break
+        return rows
+
+    async def find_network_overlap_observations(
+        self,
+        guild_id: int,
+        exclude_discord_id: int,
+        ip_hash: str,
+        subnet_hash: str,
+        now: dt.datetime,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        rows = [
+            copy.deepcopy(o)
+            for o in self.network_observations
+            if o["guild_id"] == guild_id
+            and o["discord_id"] != exclude_discord_id
+            and o["expires_at"] > now
+            and ((ip_hash and o["ip_hash"] == ip_hash) or (subnet_hash and o["subnet_hash"] == subnet_hash))
+        ]
+        rows.sort(key=lambda o: o["observed_at"], reverse=True)
+        return rows[:limit]
+
+    async def get_account_statuses(self, guild_id: int, discord_ids) -> dict[int, str]:
+        ids = {int(i) for i in discord_ids if int(i) > 0}
+        if not ids:
+            return {}
+        rank = {"banned": 4, "verified": 3, "review": 2, "blocked": 1}
+        out: dict[int, str] = {}
+
+        def merge(account_id: int, status: str) -> None:
+            existing = out.get(account_id, "unknown")
+            if rank.get(status, 0) > rank.get(existing, 0):
+                out[account_id] = status
+
+        for b in self.banned:
+            if b["guild_id"] == guild_id and b["discord_id"] in ids:
+                merge(int(b["discord_id"]), "banned")
+        for h in self.hashes:
+            if h["guild_id"] == guild_id and h["discord_id"] in ids:
+                status = h.get("status") or ""
+                if status in ("banned", "verified", "review"):
+                    merge(int(h["discord_id"]), status)
+        latest: dict[int, dict[str, Any]] = {}
+        for v in self.verifications.values():
+            if v["guild_id"] != guild_id or v["discord_id"] not in ids:
+                continue
+            prev = latest.get(int(v["discord_id"]))
+            if prev is None or v["created_at"] >= prev["created_at"]:
+                latest[int(v["discord_id"])] = v
+        for account_id, v in latest.items():
+            status = v.get("status")
+            if status == "approved":
+                merge(account_id, "verified")
+            elif status in ("banned", "review", "blocked"):
+                merge(account_id, status)
+        return out
+
+    async def list_account_relationships(
+        self,
+        guild_id: int,
+        discord_id: int,
+        now: dt.datetime | None = None,
+        include_expired: bool = False,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        now = now or _now()
+        rows = [
+            copy.deepcopy(r)
+            for r in self.account_relationships
+            if r["guild_id"] == guild_id
+            and r["discord_id"] == discord_id
+            and r.get("is_current", True)
+            and (include_expired or r["expires_at"] > now)
+        ]
+        rows.sort(key=lambda r: r["last_seen_at"], reverse=True)
+        return rows[:limit]
+
+    async def save_verification_evidence(
+        self,
+        guild_id: int,
+        verification_id: Any,
+        discord_id: int,
+        decision: str,
+        correlation_confidence: float,
+        account_risk: int,
+        evidence: list[dict[str, Any]],
+    ) -> None:
+        self.verification_evidence.append(
+            {
+                "id": len(self.verification_evidence) + 1,
+                "guild_id": guild_id,
+                "verification_id": str(verification_id) if verification_id else None,
+                "discord_id": discord_id,
+                "decision": decision,
+                "primary_category": _primary_category(evidence),
+                "correlation_confidence": float(correlation_confidence),
+                "account_risk": int(account_risk),
+                "evidence": copy.deepcopy(evidence),
+                "created_at": _now(),
+            }
+        )
+
+    async def record_anti_alt_result(
+        self,
+        *,
+        guild_id: int,
+        discord_id: int,
+        verification_id: Any,
+        fingerprint_observation,
+        network_observation,
+        relationships: list[dict[str, Any]],
+        decision: str,
+        correlation_confidence: float,
+        account_risk: int,
+        evidence: list[dict[str, Any]],
+        now: dt.datetime | None = None,
+    ) -> None:
+        """In-memory transaction-like write: all changes or none."""
+        if self.fail_next_anti_alt_record:
+            self.fail_next_anti_alt_record = False
+            raise RuntimeError("simulated anti-alt storage failure")
+        now = now or _now()
+        obs_before = copy.deepcopy(self.fingerprint_observations)
+        idx_before = copy.deepcopy(self.fingerprint_signal_index)
+        net_before = copy.deepcopy(self.network_observations)
+        rel_before = copy.deepcopy(self.account_relationships)
+        ev_before = copy.deepcopy(self.verification_evidence)
+        try:
+            if fingerprint_observation is not None:
+                obs = fingerprint_observation
+                vid = str(verification_id) if verification_id else None
+                key = (
+                    guild_id,
+                    discord_id,
+                    vid,
+                    obs.algorithm_version,
+                    obs.device_hash,
+                )
+                exists = vid is not None and any(
+                    (o["guild_id"], o["discord_id"], o.get("verification_id"), o["algorithm_version"], o["device_hash"]) == key
+                    for o in self.fingerprint_observations
+                )
+                if not exists:
+                    obs_id = len(self.fingerprint_observations) + 1
+                    row = {
+                        "id": obs_id,
+                        "guild_id": guild_id,
+                        "discord_id": discord_id,
+                        "verification_id": vid,
+                        "algorithm_version": obs.algorithm_version,
+                        "browser_hash": obs.browser_hash,
+                        "device_hash": obs.device_hash,
+                        "session_hash": obs.session_hash,
+                        "signals": {k: v.to_dict() for k, v in obs.signals.items()},
+                        "privacy_flags": list(obs.privacy_flags),
+                        "automation_flags": list(obs.automation_flags),
+                        "observed_at": obs.observed_at or now,
+                        "expires_at": obs.expires_at or (now + dt.timedelta(days=90)),
+                    }
+                    self.fingerprint_observations.append(row)
+                    for sig_key, sig_val in obs.signals.items():
+                        if not sig_val.digest:
+                            continue
+                        self.fingerprint_signal_index.append(
+                            {
+                                "observation_id": obs_id,
+                                "guild_id": guild_id,
+                                "signal_key": sig_key[:64],
+                                "digest": sig_val.digest,
+                            }
+                        )
+            if network_observation is not None:
+                net = network_observation
+                vid = str(verification_id) if verification_id else None
+                exists = vid is not None and any(
+                    o["guild_id"] == guild_id
+                    and o["discord_id"] == discord_id
+                    and o.get("verification_id") == vid
+                    and o["ip_hash"] == net.ip_hash
+                    for o in self.network_observations
+                )
+                if not exists:
+                    self.network_observations.append(
+                        {
+                            "id": len(self.network_observations) + 1,
+                            "guild_id": guild_id,
+                            "discord_id": discord_id,
+                            "verification_id": vid,
+                            "ip_hash": net.ip_hash,
+                            "subnet_hash": net.subnet_hash,
+                            "network_type": net.network_type[:64],
+                            "observed_at": net.observed_at or now,
+                            "expires_at": net.expires_at or (now + dt.timedelta(days=90)),
+                        }
+                    )
+            for row in relationships or []:
+                related = int(row.get("related_discord_id") or 0)
+                if not related or related == int(discord_id):
+                    continue
+                rel_type = str(row.get("relationship_type") or "unknown")[:64]
+                existing = next(
+                    (
+                        r
+                        for r in self.account_relationships
+                        if r["guild_id"] == guild_id
+                        and r["discord_id"] == discord_id
+                        and r["related_discord_id"] == related
+                        and r["relationship_type"] == rel_type
+                    ),
+                    None,
+                )
+                last_vid = str(row.get("verification_id") or "")[:64]
+                if existing:
+                    if existing.get("last_verification_id") != last_vid:
+                        existing["occurrences"] = int(existing.get("occurrences", 1)) + 1
+                    existing["confidence"] = max(float(existing.get("confidence", 0.0)), float(row.get("confidence") or 0.0))
+                    existing["reliability"] = max(float(existing.get("reliability", 0.0)), float(row.get("reliability") or 0.0))
+                    existing["strength"] = row.get("strength") or existing.get("strength")
+                    existing["reason"] = row.get("reason") or existing.get("reason")
+                    existing["category"] = row.get("category") or existing.get("category")
+                    existing["fingerprint_version"] = row.get("fingerprint_version") or existing.get("fingerprint_version", "")
+                    existing["evidence"] = copy.deepcopy(row.get("evidence") or {})
+                    existing["last_verification_id"] = last_vid
+                    existing["first_seen_at"] = min(existing["first_seen_at"], row.get("first_seen_at") or now)
+                    existing["last_seen_at"] = max(existing["last_seen_at"], row.get("last_seen_at") or now)
+                    existing["expires_at"] = max(existing["expires_at"], row.get("expires_at") or now)
+                    existing["is_current"] = True
+                else:
+                    self.account_relationships.append(
+                        {
+                            "id": len(self.account_relationships) + 1,
+                            "guild_id": guild_id,
+                            "discord_id": discord_id,
+                            "related_discord_id": related,
+                            "relationship_type": rel_type,
+                            "category": str(row.get("category") or "")[:32],
+                            "strength": str(row.get("strength") or "weak")[:16],
+                            "confidence": max(0.0, min(1.0, float(row.get("confidence") or 0.0))),
+                            "reliability": max(0.0, min(1.0, float(row.get("reliability") or 0.0))),
+                            "occurrences": 1,
+                            "reason": str(row.get("reason") or "")[:500],
+                            "fingerprint_version": str(row.get("fingerprint_version") or "")[:32],
+                            "evidence": copy.deepcopy(row.get("evidence") or {}),
+                            "verification_id": str(verification_id) if verification_id else None,
+                            "last_verification_id": last_vid,
+                            "first_seen_at": row.get("first_seen_at") or now,
+                            "last_seen_at": row.get("last_seen_at") or now,
+                            "expires_at": row.get("expires_at") or (now + dt.timedelta(days=90)),
+                            "is_current": True,
+                        }
+                    )
+            self.verification_evidence.append(
+                {
+                    "id": len(self.verification_evidence) + 1,
+                    "guild_id": guild_id,
+                    "verification_id": str(verification_id) if verification_id else None,
+                    "discord_id": discord_id,
+                    "decision": decision,
+                    "primary_category": _primary_category(evidence),
+                    "correlation_confidence": float(correlation_confidence),
+                    "account_risk": int(account_risk),
+                    "evidence": copy.deepcopy(evidence),
+                    "created_at": now,
+                }
+            )
+        except Exception:
+            self.fingerprint_observations = obs_before
+            self.fingerprint_signal_index = idx_before
+            self.network_observations = net_before
+            self.account_relationships = rel_before
+            self.verification_evidence = ev_before
+            raise
 
     async def recent_ip_accounts(self, guild_id: int, ip_hash: str, since: dt.datetime) -> int:
         return len(
@@ -718,7 +1050,22 @@ class FakeRepo:
         now = now or _now()
         before = len(self.hashes)
         self.hashes = [h for h in self.hashes if h["expires_at"] > now]
-        return {"hashes_deleted": before - len(self.hashes)}
+        fp_before = len(self.fingerprint_observations)
+        self.fingerprint_observations = [o for o in self.fingerprint_observations if o["expires_at"] > now]
+        valid_ids = {o["id"] for o in self.fingerprint_observations}
+        self.fingerprint_signal_index = [
+            i for i in self.fingerprint_signal_index if i["observation_id"] in valid_ids
+        ]
+        net_before = len(self.network_observations)
+        self.network_observations = [o for o in self.network_observations if o["expires_at"] > now]
+        rel_before = len(self.account_relationships)
+        self.account_relationships = [r for r in self.account_relationships if r["expires_at"] > now]
+        return {
+            "hashes_deleted": before - len(self.hashes),
+            "fingerprint_observations_deleted": fp_before - len(self.fingerprint_observations),
+            "network_observations_deleted": net_before - len(self.network_observations),
+            "relationships_deleted": rel_before - len(self.account_relationships),
+        }
 
 
 class FakeIntel(IPProvider):

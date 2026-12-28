@@ -12,6 +12,8 @@ This server uses Vouch to check new members for alt accounts, VPNs, proxies and 
 
 - Your Discord ID, username, display name and whether you have a custom avatar.
 - Keyed HMAC hashes of your IP address, a subnet range (policy depends on network type; default /24 IPv4 or /64 IPv6), and your browser and device fingerprints. A hash cannot be turned back into your IP or fingerprint without the secret pepper key that stays on the server.
+- Versioned anti-alt observations: keyed digests of separated browser, device, rendering, session and network signals (for example screen class, platform, browser family, hardware class, Canvas/WebGL presence/context and privacy/automation flags). Each observation has an algorithm version and an expiry. Raw user-agent strings, raw Canvas/WebGL output and raw screen/language/hardware values are not stored in these observations.
+- Historical relationship records derived from those observations: related account IDs, relationship category, confidence, occurrence count, first/last seen and expiry, used to check repeated behavior and reassess old evidence. Old evidence decays and is ignored after expiry; an old algorithm version cannot by itself cause a strong alt decision.
 - Coarse network data: country, city, network name (ASN) and network classifications such as VPN, proxy, Tor, hosting, mobile carrier or residential ISP.
 - If a confirmed VPN, proxy or Tor connection ends verification, no IP, subnet or fingerprint hashes are saved for that attempt.
 - Your Discord account age, the invite you used, and whether your browser timezone matches your IP country.
@@ -26,9 +28,9 @@ To confirm you are a real member, to keep out ban evaders and alt accounts, and 
 
 ### How long we keep it
 
-- Hashes of IP, subnet and device fingerprint: [90] days after your last verification, then deleted.
+- Hashes of IP, subnet and device fingerprint, plus anti-alt observations and relationship history: [90] days after your last verification or after the observation expiry, then deleted.
 - Review cards and coarse network data: [30] days, then deleted.
-- Banned hashes: kept for the same hash retention period. Unreviewed review cards expire automatically.
+- Banned hashes and associated anti-alt evidence: kept for the same retention period; structured verification evidence records (reasons and confidence, not raw signals) are deleted after 180 days. Unreviewed review cards expire automatically.
 - Temporary retry states store no hashes; a later successful check can complete them.
 - Expired OAuth state records are deleted.
 - Audit log: moderator decisions are kept so actions can be checked.

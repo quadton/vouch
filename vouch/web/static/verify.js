@@ -123,6 +123,75 @@
     return await hashText(parts.join("|"));
   }
 
+  function privacyInfo() {
+    var protections = [];
+    var gpc = false;
+    var dnt = false;
+    try { gpc = navigator.globalPrivacyControl === true; } catch (e) { gpc = false; }
+    try {
+      dnt = navigator.doNotTrack === "1" || window.doNotTrack === "1";
+    } catch (e) { dnt = false; }
+    if (gpc) protections.push("global_privacy_control");
+    if (dnt) protections.push("do_not_track");
+    var ua = navigator.userAgent || "";
+    var isSafari = /Safari\//.test(ua) && !/Chrome|CriOS|Chromium|Edg|OPR|FxiOS/.test(ua);
+    if (isSafari) protections.push("safari");
+    return { global_privacy_control: gpc, do_not_track: dnt, protections: protections };
+  }
+
+  /* Categorized signals. They are normalized and HMAC-hashed on the server.
+     Common values are not unique identifiers, and Canvas/WebGL are only weak
+     rendering inputs. No raw signal is stored. */
+  async function collectStructuredFingerprint() {
+    var canvas = canvasSignal();
+    var webgl = webglSignal();
+    var canvasDigest = canvas ? await hashText(canvas) : "";
+    var webglDigest = webgl ? await hashText(webgl) : "";
+    var width = Number(screen.width) || 0;
+    var height = Number(screen.height) || 0;
+    var low = Math.min(width, height);
+    var high = Math.max(width, height);
+    var languages = (navigator.languages || []).slice(0, 8);
+    var timezone = browserTimezone();
+    var viewportWidth = Number(window.innerWidth) || 0;
+    var viewportHeight = Number(window.innerHeight) || 0;
+    return {
+      version: "3",
+      browser: {
+        platform: navigator.platform || "",
+        languages: languages,
+        timezone: timezone
+      },
+      device: {
+        screen: String(low) + "x" + String(high),
+        pixel_ratio: Number(window.devicePixelRatio) || 1,
+        color_depth: Number(screen.colorDepth) || 0,
+        hardware_concurrency: Number(navigator.hardwareConcurrency) || 0,
+        device_memory: Number(navigator.deviceMemory) || 0,
+        max_touch_points: Number(navigator.maxTouchPoints) || 0,
+        orientation: viewportHeight >= viewportWidth ? "portrait" : "landscape"
+      },
+      rendering: {
+        canvas_hash: canvasDigest,
+        webgl_hash: webglDigest,
+        webgl_renderer: webgl,
+        canvas_available: Boolean(canvasDigest),
+        webgl_available: Boolean(webglDigest)
+      },
+      session: {
+        viewport: String(viewportWidth) + "x" + String(viewportHeight),
+        timezone: timezone,
+        languages: languages,
+        touch_points: Number(navigator.maxTouchPoints) || 0
+      },
+      privacy: privacyInfo(),
+      automation: {
+        webdriver: navigator.webdriver === true,
+        headless: false
+      }
+    };
+  }
+
   function browserTimezone() {
     try {
       return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
@@ -235,10 +304,17 @@
     try {
       var fingerprint = await collectFingerprint();
       var deviceFingerprint = await collectDeviceFingerprint();
+      var structured = await collectStructuredFingerprint();
       var response = await fetch(api, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-        body: JSON.stringify({ fingerprint: fingerprint, device_fingerprint: deviceFingerprint, timezone: browserTimezone(), fingerprint_version: "2" }),
+        body: JSON.stringify({
+          fingerprint: fingerprint,
+          device_fingerprint: deviceFingerprint,
+          timezone: browserTimezone(),
+          fingerprint_version: "3",
+          fingerprint_data: structured
+        }),
         credentials: "same-origin"
       });
       var data = await response.json().catch(function () { return {}; });

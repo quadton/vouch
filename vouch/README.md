@@ -15,17 +15,30 @@ CTA Verification is a privacy-first Discord verification bot. It keeps out alt a
 
 1. A member joins. The bot gives no verified role and sends no DM. The member gets a private one-time link from the **Verify** panel button or `/cta verify`.
 2. The member opens the link and signs in with Discord OAuth2 (`identify`). This proves the account owner. The link is tied to that Discord user ID and works once. The page reads the member's real network address from the request.
-3. The page builds two device signals locally and posts them once with the browser timezone and fingerprint version: a full browser fingerprint and a stable device fingerprint (screen size without orientation, platform, hardware, canvas and WebGL signature). The server hashes the network address, the subnet (policy depends on network type; default /24 IPv4 or /64 IPv6), both fingerprints and an optional versioned fingerprint, runs the checks, builds a profile card and deletes the raw values.
-4. The intelligence chain runs local datasets plus any configured providers concurrently with timeouts, bounded retries, backoff, circuit breakers, caching and deduplication. Results are normalized into evidence categories. The result is decided:
+3. The page builds a categorized, versioned fingerprint payload locally (version `3`) and posts it once with the browser timezone. Categories are browser, device, rendering, session and network context, plus privacy and automation flags. Raw values are sent only for the single server-side check. The server validates and normalizes every field, derives its own keyed identifiers, and hashes the network address and subnet (policy depends on network type; default /24 IPv4 or /64 IPv6). The raw values are then discarded. Client-submitted legacy fingerprint strings are not trusted as identity when a structured v3 payload is present.
+4. The intelligence chain runs local datasets plus any configured providers concurrently with timeouts, bounded retries, backoff, circuit breakers, caching and deduplication. Results are normalized into evidence categories. The provider-independent anti-alt engine evaluates weighted device similarity, network history, account characteristics and repeated behavior in parallel. The result is decided:
    - **Confirmed VPN, proxy or Tor** (`confirmed_prohibited`): rejected immediately. The token is invalidated, no hashes are stored, no role is granted, no retry page and no moderator-review or appeal bypass. A security log event is queued.
    - **Provider unavailable, unknown or missing privacy fields**: follows `INTEL_FAILURE_POLICY` (default `retry` → temporary retry, no role; `review` → moderator queue; `block` → denied). An outage is never reported as confirmed VPN and never silently treated as clean. Exemptions do not skip this check.
-   - **Suspicious / probable evidence** (for example a low-confidence provider flag or a high fraud score with abuse signals): held for moderator review, not a mandatory rejection.
+   - **Strong anti-alt evidence** (`STRONG_ALT_EVIDENCE`): multiple meaningful, independent categories (device plus network or repeated history) with no unresolved conflict or manipulation uncertainty block the attempt even when external providers are unavailable. A single device similarity match is only `HIGH_RISK` review, never a confirmed alt.
+   - **Suspicious / probable evidence** (for example a low-confidence provider flag or a high fraud score with abuse signals): held for moderator review, not a mandatory rejection. `MANUAL_REVIEW` also covers conflicting device evidence, older-version evidence, and manipulation uncertainty.
    - **Minimum account age not met** (when configured): rejected immediately.
    - **Exempt member**: approved automatically (confirmed prohibited connections and failed intelligence checks are still enforced).
    - **0–24 pass**: the bot grants the verified role.
    - **25–54 review**: the account is held in the moderator queue.
-   - **55+ block**: blocked. A block based only on weak network/name evidence is downgraded to moderator review; a shared mobile carrier IP never creates an alt match from the network alone.
+   - **55+ block**: blocked. A block based only on weak network/name evidence is downgraded to moderator review; a shared mobile carrier or public Wi-Fi IP never creates an alt match from the network alone. The new engine forces review when it finds `SUSPICIOUS`, `HIGH_RISK` or `MANUAL_REVIEW` evidence on an otherwise passing check.
 5. Moderators approve (hashes whitelisted as verified) or confirm an alt (account banned, hashes moved to the banned list, linked accounts flagged, verified role removed from flagged accounts). Appeals let real people ask for a review, except confirmed prohibited-connection rejections. Every action goes to the audit log and the structured log queue.
+
+## Provider-independent anti-alt engine
+
+The core anti-alt engine lives in `vouch/anti_alt/` and needs no external intelligence provider. It treats browser and device signals as probabilistic evidence, never as a physical hardware identifier.
+
+- **Versioned categories.** Structured version `3` payloads carry `browser`, `device`, `rendering`, `session`, privacy and automation flags. Raw server-side observations store only keyed digests for signals that are stable enough to compare. Each observation has an algorithm version. Version `3` device/browser identifiers are kept in the observation history and are not placed in the exact legacy `identity_hashes` index. Legacy version `1`/`2`/missing hashes keep the old exact-match path with a reliability cap.
+- **Signal reliability and common-value suppression.** `vouch/anti_alt/fingerprint.py` defines signal categories, reliability, stability and common-value rules. Common values (standard screen sizes, language, platform, common CPU/RAM counts) are heavily discounted; Canvas/WebGL are rendering context only and are scaled down when privacy protection is detected. Missing signals contribute nothing; contradictory signals subtract points. `vouch/anti_alt/similarity.py` and `config.py` document the weights, group caps and category caps that prevent correlated signals (for example screen size and viewport) from being double-counted.
+- **Correlation.** `vouch/anti_alt/correlation.py` combines independent categories: device similarity (weight 1.0), network overlap (exact IP 0.30, subnet 0.15, repeated overlap bonus up to 0.45), temporal recurrence (0.22 + 0.08 per repeat, max 0.55) and account characteristics/name similarity (cap 0.45, weight 0.20). Shared mobile carrier and public Wi-Fi networks are suppressed. Network/account evidence is supporting context and never independent proof.
+- **Decisions.** Correlation confidence maps to `LOW_RISK`, `SUSPICIOUS`, `HIGH_RISK`, `STRONG_ALT_EVIDENCE` or `MANUAL_REVIEW`. `STRONG_ALT_EVIDENCE` requires device confidence ≥ 0.45, correlation ≥ 0.68, at least two meaningful independent categories including device, and no conflict or manipulation uncertainty. Conflicting device signals, manipulation flags, version mismatch and legacy-only evidence go to `MANUAL_REVIEW`. Evidence strength, correlation confidence, overall account risk and decision severity are separate values.
+- **History and expiry.** Observations, network observations, relationships and verification evidence are stored in additive tables. Old evidence decays with a 45-day half-life, hard-expires after 90 days, and is ignored after its stored expiry. Older-version evidence is not mixed with current signals and cannot produce a strong decision by itself. Stale or expired evidence never permanently condemns an account.
+- **Manipulation handling.** Payloads are size-limited and schema-validated on the server. Automation flags, user-agent/platform mismatches, malformed/oversized/unsupported payloads and contradictions become uncertainty, not proof of malice. Record writes are transactional; a failed history write never crashes a check and never leaves partial observations.
+- **Explainability.** Every decision stores structured evidence records with type, source, category, confidence, reliability, timestamps, related account ID, fingerprint version, historical/current flag, conflict flag and a non-sensitive reason. Validation and tests are in `tests/test_anti_alt_fingerprint.py`, `tests/test_anti_alt_correlation.py` and `tests/test_anti_alt_flow.py`.
 
 ## Signals and default weights
 
@@ -63,7 +76,9 @@ vouch/
   models.py            statuses, profile card
   verify_service.py    one verification check, start to finish
   db.py                PostgreSQL repository (asyncpg, plain SQL)
-  alt_detection.py     account/device/network correlation engine
+  alt_detection.py     legacy account/device/network correlation rules
+  anti_alt/            provider-independent anti-alt engine
+    fingerprint.py, similarity.py, correlation.py, pipeline.py, config.py, models.py
   ratelimit.py         async rate limiter (in-memory or optional Redis)
   intel/               normalized provider chain, classification and local datasets
     base.py, classify.py, resilience.py, iputil.py
@@ -77,6 +92,7 @@ vouch/
 migrations/001_init.sql
 migrations/002_cta_upgrade.sql
 migrations/003_security_hardening.sql
+migrations/004_anti_alt_engine.sql
 api/index.py           Vercel serverless entry
 run_web.py             local web server entry
 scripts/update_intel.py  refresh bundled Tor / hosting / timezone data
@@ -96,7 +112,7 @@ tests/                 scoring, crypto and verify-flow tests
 
 1. Create a Supabase project. Copy the PostgreSQL connection string.
 2. Set `DATABASE_URL`. Use the session/direct URL for the bot and web server. For Vercel serverless, use the pooled transaction URL.
-3. Migrations run automatically on bot start (`Repository.run_migrations`). To apply by hand, run `migrations/001_init.sql`, `migrations/002_cta_upgrade.sql` and `migrations/003_security_hardening.sql` in the Supabase SQL editor. Migration 003 is additive only (`oauth_states` table for single-use OAuth state); it does not delete existing data.
+3. Migrations run automatically on bot start (`Repository.run_migrations`). To apply by hand, run `migrations/001_init.sql`, `migrations/002_cta_upgrade.sql`, `migrations/003_security_hardening.sql` and `migrations/004_anti_alt_engine.sql` in the Supabase SQL editor. Migration 003 is additive only (`oauth_states` table). Migration 004 is additive only: a fingerprint version registry, version columns on existing hash/verification rows, and observation, signal index, network observation, relationship and evidence tables with indexes. Existing rows remain valid and old exact-hash behavior is preserved.
 
 ### 3. Environment
 
@@ -232,7 +248,7 @@ JSON API (moderator session, writes need `X-CSRF-Token`): `/api/health`, `/api/g
 
 ## Data retention
 
-- Hashes: deleted after `hash_retention_days` (default 90).
+- Hashes and anti-alt observation/network history/relationship records: deleted after `hash_retention_days` / anti-alt TTL settings (default 90 days). Structured verification evidence rows are deleted after 180 days.
 - Review queue cards, coarse geo data and uncarded review state: expire after `review_retention_days` (default 30).
 - Old tokens: deleted one day after expiry.
 - Audit card snapshots: stripped after 90 days; audit rows stay.

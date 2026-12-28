@@ -47,6 +47,9 @@ class CheckRequest(BaseModel):
     device_fingerprint: str = Field(default="", max_length=512)
     timezone: str | None = Field(default=None, max_length=64)
     fingerprint_version: str = Field(default="", max_length=16)
+    # Structured categorized signals. Validated and normalized server-side;
+    # invalid or oversized data is treated as uncertainty, never as proof.
+    fingerprint_data: Any = None
 
 
 def _verify_path_parts(path: str) -> tuple[int, str] | None:
@@ -446,6 +449,7 @@ async def api_verify_check(request: Request, body: CheckRequest):
                 user_agent=request.headers.get("user-agent", ""),
                 accept_language=request.headers.get("accept-language", ""),
                 fingerprint_version=body.fingerprint_version or "",
+                fingerprint_data=body.fingerprint_data,
             ),
             claimed_attempt=claimed_attempt,
         )
