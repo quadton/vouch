@@ -387,7 +387,9 @@ class VouchBot(commands.Bot):
             if member.bot:
                 return
             invite_code, join_method = await self.track_join_invite(guild)
-            await self.issue_link(guild, member, invite_code, join_method, notify=True)
+            # Do not DM a link on join. The member gets a private link from the
+            # Verify panel button or /cta verify when they are ready.
+            await self.issue_link(guild, member, invite_code, join_method, notify=False)
         except Exception:
             log.exception("on_member_join failed for %s in %s", member.id, guild.id)
 

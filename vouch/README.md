@@ -2,7 +2,7 @@
 
 CTA Verification is a privacy-first Discord verification bot. It keeps out alt accounts, VPNs, proxies and ban evaders. It was built as a safer, stronger alternative to Double Counter after the October 2026 breach.
 
-- **Private verification links by design.** Links go only by DM or in an ephemeral Discord reply. The bot never posts a personal verification URL or token in a public channel. If DMs are closed, the member clicks **Verify** or runs `/cta verify` for a private link.
+- **Private verification links by design.** Links go only in a DM (when a moderator requests one) or in an ephemeral Discord reply. The bot never posts a personal verification URL or token in a public channel. If DMs are closed, the member clicks **Verify** or runs `/cta verify` for a private link.
 - **Immediate enforcement.** A confirmed VPN, proxy or Tor connection ends verification at once: the link is invalidated, the attempt is rejected, no hashes are saved, no role is granted, no review bypass exists and the decision cannot be appealed. Provider outages and uncertain results do not trigger this rule.
 - **CTA Verification profile cards.** Black-and-silver PNG cards built with Pillow (2x supersampled). Members see their own card; moderators get a separate private view with risk information. Cards never show raw network addresses, fingerprints or provider data.
 - **Structured logging.** Verification, security and admin events are stored in `log_events` and delivered to Discord with retries, category filters, duplicate prevention and configurable retention. Logging failures never crash verification.
@@ -13,7 +13,7 @@ CTA Verification is a privacy-first Discord verification bot. It keeps out alt a
 
 ## How it works
 
-1. A member joins. The bot gives no verified role. It sends a one-time verification link by DM. If DMs are closed, it posts a public notice with no URL. The member gets a private link from the **Verify** panel button or `/cta verify`.
+1. A member joins. The bot gives no verified role and sends no DM. The member gets a private one-time link from the **Verify** panel button or `/cta verify`.
 2. The member opens the link and signs in with Discord OAuth2 (`identify`). This proves the account owner. The link is tied to that Discord user ID and works once. The page reads the member's real network address from the request.
 3. The page builds two device signals locally and posts them once with the browser timezone: a full browser fingerprint and a stable device fingerprint (screen size without orientation, platform, hardware, canvas and WebGL signature). The server hashes the network address, the /24 (IPv4) or /64 (IPv6) subnet and both fingerprints, runs the checks, builds a profile card and deletes the raw values.
 4. The result is decided:
