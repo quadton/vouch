@@ -1,22 +1,45 @@
-"""Verification orchestration: hash -> look up -> score -> enforce -> store.
+"""Verification orchestration: validate -> hash -> assess -> score -> enforce -> store.
 
 The raw IP and the raw fingerprint exist only inside this function's local
 variables. They are hashed at the top and never written anywhere.
 
 Confirmed VPN, proxy and Tor connections are rejected immediately. They do not
-get a retry page, a review bypass, a verified role or hash registration.
-Provider outages and uncertain classifications do not trigger this rule:
-only flags explicitly confirmed by an intelligence provider do.
+get a retry page, a review bypass, a verified role, a moderator override or
+hash registration. Provider outages and uncertain classifications do not
+trigger this rule: only confirmed provider/feed evidence does. Missing
+intelligence is held or retried according to the configured failure policy and
+is never silently treated as clean.
 """
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 from dataclasses import dataclass
 from typing import Any
 
-from .crypto import device_fingerprint_hash
-from .crypto import fingerprint_hash as hash_fingerprint
-from .crypto import ip_hashes, normalize_ip
+from .alt_detection import AltInput, assess_alt
+from .crypto import (
+    device_fingerprint_hash,
+    fingerprint_hash as hash_fingerprint,
+    ip_hashes_with_policy,
+    normalize_ip,
+    versioned_fingerprint_hash,
+)
+from .intel.base import (
+    Assessment,
+    IPInfo,
+    IPProvider,
+    ProviderResult,
+    STATE_CONFIRMED_PROHIBITED,
+    STATE_INVALID_INPUT,
+    STATE_SUSPICIOUS,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+    STATUS_UNAVAILABLE,
+    utc_now,
+)
+from .intel.classify import classify_results
+from .intel.iputil import load_subnet_rules, subnet_policy_for
 from .intel.service import IntelService
 from .logging_system import emit_event
 from .models import (
@@ -31,6 +54,7 @@ from .models import (
     JOIN_BURST_WINDOW_MINUTES,
     STATUS_APPROVED,
     STATUS_BLOCKED,
+    STATUS_RETRY,
     STATUS_REVIEW,
     ProfileCard,
     utc_iso,
@@ -64,7 +88,6 @@ from .scoring import (
     CheckContext,
     ScoreResult,
     score_context,
-    timezone_mismatch,
 )
 
 DISCORD_EPOCH_MS = 1420070400000
@@ -79,7 +102,12 @@ USER_MESSAGES = {
         "Disconnect from any VPN, proxy or Tor service, then ask a moderator for a new link."
     ),
     "account_age": "Your Discord account is too new for this server. Ask a moderator for help after your account is older.",
+    "intel_unavailable": "The network check could not finish. Wait a moment and try again. No verified role was granted.",
+    "invalid_input": "We could not read your network connection. Please try again later.",
 }
+
+_INTEL_PENDING_STATES = (STATE_UNAVAILABLE, STATE_UNKNOWN)
+_MOBILE_SUPPRESSED = frozenset({"mobile_carrier", "public_wifi"})
 
 
 def discord_account_created_at(discord_id: int) -> dt.datetime:
@@ -94,6 +122,9 @@ class CheckInput:
     fingerprint: str
     browser_timezone: str | None = None
     device_fingerprint: str = ""
+    user_agent: str = ""
+    accept_language: str = ""
+    fingerprint_version: str = ""
 
 
 @dataclass
@@ -117,7 +148,7 @@ class CheckOutcome:
             "verdict": self.verdict,
             "points": self.points,
             "clean_pct": self.clean_pct,
-            "retryable": False,
+            "retryable": bool(self.retryable),
             "reason_code": self.reason_code,
             "message": self.message or USER_MESSAGES.get(self.reason_code, USER_MESSAGES["blocked"]),
             "enforced": bool(card.get("enforced")),
@@ -135,9 +166,91 @@ def _safe_ip(raw_ip: str) -> str:
         return "0.0.0.0"
 
 
-def _risk_label(result: ScoreResult, prohibited: bool, age_blocked: bool) -> str:
+class _LegacyProvider(IPProvider):
+    """Adapts an old ``lookup(ip) -> IPInfo`` provider for classification."""
+
+    def __init__(self, info: IPInfo) -> None:
+        self.info = info
+        self.name = info.source or "legacy"
+        self.dataset_family = info.source or "legacy"
+
+    async def lookup(self, ip: str, context: dict[str, Any] | None = None) -> IPInfo:
+        return self.info
+
+
+async def _assess_intelligence(
+    intel: Any, raw_ip: str, inp: CheckInput
+) -> Assessment:
+    context = {
+        "user_agent": (inp.user_agent or "")[:256],
+        "accept_language": (inp.accept_language or "")[:128],
+    }
+    assess = getattr(intel, "assess", None)
+    if callable(assess):
+        try:
+            result = assess(raw_ip, context=context)
+            if asyncio.iscoroutine(result):
+                result = await result
+            if isinstance(result, Assessment):
+                return result
+        except Exception as exc:
+            return classify_results([
+                ProviderResult(
+                    provider="intel",
+                    dataset_family="intel",
+                    status=STATUS_UNAVAILABLE,
+                    error=type(exc).__name__,
+                    privacy_available=True,
+                )
+            ])
+    lookup = getattr(intel, "lookup", None)
+    if not callable(lookup):
+        return classify_results([
+            ProviderResult(provider="intel", dataset_family="intel", status=STATUS_UNAVAILABLE, error="no intel service", privacy_available=True)
+        ])
+    try:
+        try:
+            part = lookup(raw_ip, context=context)
+        except TypeError:
+            part = lookup(raw_ip)
+        if asyncio.iscoroutine(part):
+            part = await part
+    except Exception as exc:
+        return classify_results([
+            ProviderResult(
+                provider=getattr(intel, "name", "intel") or "intel",
+                dataset_family=getattr(intel, "dataset_family", "") or getattr(intel, "name", "intel") or "intel",
+                status=STATUS_UNAVAILABLE,
+                error=type(exc).__name__,
+                privacy_available=True,
+            )
+        ])
+    if isinstance(part, Assessment):
+        return part
+    if isinstance(part, ProviderResult):
+        return classify_results([part])
+    if isinstance(part, IPInfo):
+        adapter = _LegacyProvider(part)
+        result = adapter.lookup_result(raw_ip)
+        if asyncio.iscoroutine(result):
+            result = await result
+        return classify_results([result])
+    return classify_results([
+        ProviderResult(
+            provider=getattr(intel, "name", "intel") or "intel",
+            dataset_family=getattr(intel, "name", "intel") or "intel",
+            status=STATUS_UNAVAILABLE,
+            error="invalid intel result",
+            privacy_available=True,
+        )
+    ])
+
+
+def _risk_label(result: ScoreResult, prohibited: bool, age_blocked: bool, intel_pending: bool = False) -> str:
     if prohibited:
         return "restricted"
+    if intel_pending:
+        return "unknown"
     if age_blocked or result.verdict == VERDICT_BLOCK:
         return "high"
     if result.verdict == VERDICT_REVIEW:
@@ -145,14 +258,28 @@ def _risk_label(result: ScoreResult, prohibited: bool, age_blocked: bool) -> str
     return "low"
 
 
+def _dedupe_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[tuple[int, str]] = set()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        key = (int(row["discord_id"]), str(row.get("status") or ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(row)
+    return out
+
+
 async def perform_check(
     repo: Any,
     settings: Any,
-    intel: IntelService,
+    intel: Any,
     verification: dict[str, Any],
     guild: dict[str, Any],
     user: dict[str, Any],
     inp: CheckInput,
+    *,
+    claimed_attempt: int | None = None,
 ) -> CheckOutcome:
     """Run all checks for a verification row. `user` has id, username, global_name, avatar (hash or None)."""
     now = dt.datetime.now(dt.timezone.utc)
@@ -164,19 +291,86 @@ async def perform_check(
     discord_id = int(user["id"])
     username = user.get("username") or ""
 
-    # 1. Hash immediately. Raw values stay in local variables only.
-    raw_ip = _safe_ip(inp.raw_ip)
-    ip_hash, subnet_hash = ip_hashes(pepper, raw_ip)
+    # 1. Validate and hash immediately. Raw values stay local only.
+    raw_ip_error = False
+    try:
+        raw_ip = normalize_ip(inp.raw_ip)
+    except ValueError:
+        raw_ip_error = True
+        raw_ip = "0.0.0.0"
+
+    # 2. Network intelligence with explicit states.
+    if raw_ip_error:
+        assessment = Assessment(
+            state=STATE_INVALID_INPUT,
+            classifications=["unknown"],
+            info=IPInfo(),
+            notes=["invalid input address"],
+        )
+    else:
+        assessment = await _assess_intelligence(intel, raw_ip, inp)
+
+    info = assessment.info
+    flags = {f for f in set(assessment.flags) if f in {"vpn", "proxy", "tor", "hosting"}}
+    if assessment.state != STATE_CONFIRMED_PROHIBITED:
+        flags -= PROHIBITED_CONNECTION_FLAGS
+    confirmed_prohibited = sorted(flags & PROHIBITED_CONNECTION_FLAGS)
+    intel_pending = assessment.state in _INTEL_PENDING_STATES
+    intel_invalid = raw_ip_error or assessment.state == STATE_INVALID_INPUT
+
+    # Network type context for subnet policy and alt matching.
+    network_categories: set[str] = {
+        item.category
+        for item in assessment.evidence
+        if item.confidence >= 0.65 and item.freshness != "expired"
+    }
+    if not network_categories and info.mobile_carrier:
+        network_categories.add("mobile_carrier")
+    subnet_rules = load_subnet_rules(getattr(settings, "subnet_rules", "") or None)
+    subnet_policy = subnet_policy_for(network_categories, subnet_rules)
+    suppress_network_matches = bool(network_categories & _MOBILE_SUPPRESSED)
+
+    # Pepper rotation support: current pepper writes new hashes; previous
+    # pepper is still accepted for lookups during a controlled rotation.
+    peppers: list[str] = [pepper]
+    previous_pepper = str(getattr(settings, "hash_pepper_previous", "") or "")
+    if previous_pepper and previous_pepper != pepper:
+        peppers.append(previous_pepper)
+
+    ip_hash, subnet_hash = ip_hashes_with_policy(
+        pepper, raw_ip, subnet_policy.prefix_v4, subnet_policy.prefix_v6
+    )
     fp_hash = hash_fingerprint(pepper, inp.fingerprint or "missing")
     device_hash = device_fingerprint_hash(pepper, inp.device_fingerprint) if inp.device_fingerprint else ""
+    versioned_hash = (
+        versioned_fingerprint_hash(pepper, inp.fingerprint, inp.fingerprint_version)
+        if inp.fingerprint_version and inp.fingerprint
+        else ""
+    )
 
-    # 2. Network intelligence (coarse data only). Only provider-confirmed flags
-    #    are used. A provider error yields an empty flag set, not a rejection.
-    info = await intel.lookup(raw_ip)
-    flags = {f for f in set(info.flags) if f in {"vpn", "proxy", "tor", "hosting"}}
-    confirmed_prohibited = sorted(flags & PROHIBITED_CONNECTION_FLAGS)
+    ip_candidates: list[str] = []
+    subnet_candidates: list[str] = []
+    fp_candidates: list[str] = []
+    for candidate_pepper in peppers:
+        c_ip, c_subnet = ip_hashes_with_policy(
+            candidate_pepper, raw_ip, subnet_policy.prefix_v4, subnet_policy.prefix_v6
+        )
+        if c_ip and c_ip not in ip_candidates:
+            ip_candidates.append(c_ip)
+        if c_subnet and c_subnet not in subnet_candidates:
+            subnet_candidates.append(c_subnet)
+        candidates = [
+            hash_fingerprint(candidate_pepper, inp.fingerprint or "missing"),
+        ]
+        if inp.device_fingerprint:
+            candidates.append(device_fingerprint_hash(candidate_pepper, inp.device_fingerprint))
+        if inp.fingerprint_version and inp.fingerprint:
+            candidates.append(versioned_fingerprint_hash(candidate_pepper, inp.fingerprint, inp.fingerprint_version))
+        for value in candidates:
+            if value and value not in fp_candidates:
+                fp_candidates.append(value)
 
-    # 3. Hash lookups against banned / verified members
+    # 3. Hash lookups against banned / verified / pending members.
     linked: list[dict[str, Any]] = []
     seen_links: set[tuple[int, str]] = set()
 
@@ -198,21 +392,20 @@ async def perform_check(
                 }
             )
 
-    ip_matches = await repo.find_hash_matches(guild_id, HASH_KIND_IP, ip_hash)
-    subnet_matches = await repo.find_hash_matches(guild_id, HASH_KIND_SUBNET, subnet_hash)
-    # Match both the legacy fingerprint hash and the stable device fingerprint
-    # hash, so browser updates or orientation changes do not hide a device match.
+    ip_matches: list[dict[str, Any]] = []
+    subnet_matches: list[dict[str, Any]] = []
     fp_matches: list[dict[str, Any]] = []
-    seen_fp_rows: set[tuple[int, str]] = set()
-    for fp_candidate in (fp_hash, device_hash):
-        if not fp_candidate:
-            continue
-        for row in await repo.find_hash_matches(guild_id, HASH_KIND_FINGERPRINT, fp_candidate):
-            key = (int(row["discord_id"]), str(row.get("status") or ""))
-            if key in seen_fp_rows:
-                continue
-            seen_fp_rows.add(key)
-            fp_matches.append(row)
+    if not intel_invalid:
+        for value in ip_candidates:
+            ip_matches.extend(await repo.find_hash_matches(guild_id, HASH_KIND_IP, value))
+        if not suppress_network_matches:
+            for value in subnet_candidates:
+                subnet_matches.extend(await repo.find_hash_matches(guild_id, HASH_KIND_SUBNET, value))
+        for value in fp_candidates:
+            fp_matches.extend(await repo.find_hash_matches(guild_id, HASH_KIND_FINGERPRINT, value))
+    ip_matches = _dedupe_rows(ip_matches)
+    subnet_matches = _dedupe_rows(subnet_matches)
+    fp_matches = _dedupe_rows(fp_matches)
 
     def other_with_status(rows: list[dict[str, Any]], status: str) -> bool:
         """A match from a different account (a member never matches themself)."""
@@ -221,29 +414,39 @@ async def perform_check(
             for m in rows
         )
 
-    banned_ip = any(m["status"] == HASH_STATUS_BANNED for m in ip_matches)
-    banned_fp = any(m["status"] == HASH_STATUS_BANNED for m in fp_matches)
-    banned_subnet = any(m["status"] == HASH_STATUS_BANNED for m in subnet_matches)
-    verified_ip = other_with_status(ip_matches, HASH_STATUS_VERIFIED)
-    verified_fp = other_with_status(fp_matches, HASH_STATUS_VERIFIED)
-    verified_subnet = other_with_status(subnet_matches, HASH_STATUS_VERIFIED)
-    pending_ip = other_with_status(ip_matches, "review")
-    pending_fp = other_with_status(fp_matches, "review")
+    def any_banned(rows: list[dict[str, Any]]) -> bool:
+        return any(
+            m.get("status") == HASH_STATUS_BANNED and int(m["discord_id"]) != discord_id
+            for m in rows
+        )
 
-    collect([m for m in ip_matches if m["status"] == HASH_STATUS_BANNED], "shares network with a banned account")
+    banned_ip = any_banned(ip_matches) and not suppress_network_matches
+    banned_fp = any_banned(fp_matches)
+    banned_subnet = any_banned(subnet_matches) and not suppress_network_matches
+    verified_ip = other_with_status(ip_matches, HASH_STATUS_VERIFIED) and not suppress_network_matches
+    verified_fp = other_with_status(fp_matches, HASH_STATUS_VERIFIED)
+    verified_subnet = other_with_status(subnet_matches, HASH_STATUS_VERIFIED) and not suppress_network_matches
+    pending_ip = other_with_status(ip_matches, STATUS_REVIEW) and not suppress_network_matches
+    pending_fp = other_with_status(fp_matches, STATUS_REVIEW)
+
+    if not suppress_network_matches:
+        collect([m for m in ip_matches if m["status"] == HASH_STATUS_BANNED], "shares network with a banned account")
+        collect([m for m in subnet_matches if m["status"] == HASH_STATUS_BANNED], "shares network range with a banned account")
+        collect([m for m in ip_matches if m["status"] == HASH_STATUS_VERIFIED], "shares network with a verified member")
+        collect([m for m in subnet_matches if m["status"] == HASH_STATUS_VERIFIED], "shares network range with a verified member")
+        collect([m for m in ip_matches if m["status"] == STATUS_REVIEW], "shares network with a pending review")
     collect([m for m in fp_matches if m["status"] == HASH_STATUS_BANNED], "shares device with a banned account")
-    collect([m for m in subnet_matches if m["status"] == HASH_STATUS_BANNED], "shares network range with a banned account")
-    collect([m for m in ip_matches if m["status"] == HASH_STATUS_VERIFIED], "shares network with a verified member")
     collect([m for m in fp_matches if m["status"] == HASH_STATUS_VERIFIED], "shares device with a verified member")
-    collect([m for m in subnet_matches if m["status"] == HASH_STATUS_VERIFIED], "shares network range with a verified member")
-    collect([m for m in ip_matches if m["status"] == "review"], "shares network with a pending review")
-    collect([m for m in fp_matches if m["status"] == "review"], "shares device with a pending review")
+    collect([m for m in fp_matches if m["status"] == STATUS_REVIEW], "shares device with a pending review")
 
     banned_names = await repo.banned_names(guild_id, exclude_discord_id=discord_id)
 
     since_ip = now - dt.timedelta(minutes=IP_CLUSTER_WINDOW_MINUTES)
-    prior_ip_accounts = await repo.recent_ip_accounts(guild_id, ip_hash, since_ip)
-    recent_ip_accounts = int(prior_ip_accounts) + 1
+    if suppress_network_matches or intel_invalid:
+        recent_ip_accounts = 1
+    else:
+        prior_ip_accounts = await repo.recent_ip_accounts(guild_id, ip_hash, since_ip)
+        recent_ip_accounts = int(prior_ip_accounts) + 1
 
     invite_code = verification.get("invite_code") or ""
     recent_joins = 0
@@ -291,9 +494,32 @@ async def perform_check(
         join_burst_min=JOIN_BURST_MIN_JOINS,
     )
 
-    # 4. Decide status. Confirmed prohibited connections always reject, with no
-    #    score override, no review queue and no retry.
-    attempts = int(verification.get("attempts") or 0) + 1
+    # 4. Alt correlation and decision policy.
+    fired_keys = {h.key for h in result.hits}
+    alt = assess_alt(
+        AltInput(
+            banned_ip=banned_ip,
+            banned_fingerprint=banned_fp,
+            banned_subnet=banned_subnet,
+            verified_ip=verified_ip,
+            verified_fingerprint=verified_fp,
+            verified_subnet=verified_subnet,
+            pending_ip=pending_ip,
+            pending_fingerprint=pending_fp,
+            name_similar=NAME_SIMILARITY_BANNED in fired_keys,
+            network_types=network_categories,
+            recent_ip_accounts=recent_ip_accounts,
+            account_age_days=age_days,
+            default_avatar=is_default_avatar,
+            repeated_attempts=int(verification.get("attempts") or 0),
+            score_verdict=result.verdict,
+            fired=fired_keys,
+            linked_count=len(linked),
+        )
+    )
+
+    raw_attempts = int(verification.get("attempts") or 0) + 1
+    attempts = int(claimed_attempt) if claimed_attempt is not None else raw_attempts
     is_exempt = False
     is_exempt_fn = getattr(repo, "is_exempt", None)
     if is_exempt_fn is not None:
@@ -303,25 +529,57 @@ async def perform_check(
             is_exempt = False
 
     min_age_days = int(guild.get("min_account_age_days") or 0)
-    prohibited = bool(confirmed_prohibited)
+    prohibited = bool(confirmed_prohibited) and assessment.state == STATE_CONFIRMED_PROHIBITED
     age_blocked = (not prohibited) and min_age_days > 0 and age_days < min_age_days
+    failure_policy = str(getattr(settings, "intel_failure_policy", "retry") or "retry").lower()
+    if failure_policy not in {"retry", "review", "block"}:
+        failure_policy = "retry"
+
+    verdict = result.verdict
     review_reason = ""
     rejection_code = ""
     enforced = False
     retryable = False
+    reason_code = ""
 
-    if is_exempt and not prohibited:
-        status = STATUS_APPROVED
-        verdict = VERDICT_PASS
-        reason_code = "exempt"
-        review_reason = "Exempt member"
-    elif prohibited:
+    if prohibited:
         status = STATUS_BLOCKED
         verdict = VERDICT_BLOCK
         reason_code = "prohibited_connection"
         rejection_code = "prohibited_connection"
         enforced = True
         review_reason = "Confirmed VPN, proxy or Tor connection"
+    elif intel_invalid:
+        # Invalid input is rejected safely without accusing the member of VPN
+        # use and without storing hashes.
+        status = STATUS_BLOCKED
+        verdict = VERDICT_BLOCK
+        reason_code = "invalid_input"
+        rejection_code = "invalid_input"
+        review_reason = "Could not read the network connection"
+    elif intel_pending:
+        if failure_policy == "block":
+            status = STATUS_BLOCKED
+            verdict = VERDICT_BLOCK
+            reason_code = "intel_unavailable"
+            rejection_code = "intel_unavailable"
+            review_reason = "Network check could not complete"
+        elif failure_policy == "review":
+            status = STATUS_REVIEW
+            verdict = VERDICT_REVIEW
+            reason_code = "intel_unavailable"
+            review_reason = "Network check could not complete"
+        else:
+            status = STATUS_RETRY
+            verdict = VERDICT_REVIEW
+            reason_code = "intel_unavailable"
+            review_reason = "Network check is temporarily unavailable"
+            retryable = True
+    elif is_exempt:
+        status = STATUS_APPROVED
+        verdict = VERDICT_PASS
+        reason_code = "exempt"
+        review_reason = "Exempt member"
     elif age_blocked:
         status = STATUS_BLOCKED
         verdict = VERDICT_BLOCK
@@ -329,30 +587,41 @@ async def perform_check(
         rejection_code = "account_age"
         enforced = True
         review_reason = f"Account age below server minimum ({min_age_days} days)"
-    elif result.verdict == VERDICT_PASS:
-        status = STATUS_APPROVED
-        verdict = result.verdict
-        reason_code = "approved"
-    elif result.verdict == VERDICT_REVIEW:
-        status = STATUS_REVIEW
-        verdict = result.verdict
-        reason_code = "review"
-        review_reason = "Score in the review band"
-        if linked:
-            review_reason = "Linked to an existing account"
     else:
-        status = STATUS_BLOCKED
-        verdict = result.verdict
-        reason_code = "blocked"
-        rejection_code = "blocked"
-        review_reason = "Score in the block band"
+        if verdict == VERDICT_BLOCK and alt.downgrade_block_to_review:
+            verdict = VERDICT_REVIEW
+        if verdict == VERDICT_PASS and assessment.state == STATE_SUSPICIOUS:
+            # Suspicious provider evidence (probable VPN/proxy/residential proxy)
+            # follows the review policy, never a mandatory VPN rejection.
+            verdict = VERDICT_REVIEW
+            review_reason = "Network intelligence needs review"
+        if verdict == VERDICT_PASS:
+            status = STATUS_APPROVED
+            reason_code = "approved"
+        elif verdict == VERDICT_REVIEW:
+            status = STATUS_REVIEW
+            reason_code = "review"
+            review_reason = "Score in the review band"
+            if assessment.state == STATE_SUSPICIOUS and not result.hits:
+                review_reason = "Network intelligence needs review"
+            if alt.downgrade_block_to_review and alt.reason:
+                review_reason = "Weak network or name evidence needs review"
+            if linked:
+                review_reason = "Linked to an existing account"
+        else:
+            status = STATUS_BLOCKED
+            reason_code = "blocked"
+            rejection_code = "blocked"
+            review_reason = "Score in the block band"
 
+    intel_pending_decision = intel_pending or reason_code == "intel_unavailable" or intel_invalid
     security_status = {
         STATUS_APPROVED: "verified" if reason_code == "approved" else "clean",
         STATUS_REVIEW: "review",
         STATUS_BLOCKED: "restricted" if prohibited or age_blocked else "blocked",
+        STATUS_RETRY: "pending",
     }.get(status, "pending")
-    risk = _risk_label(result, prohibited, age_blocked)
+    risk = _risk_label(result, prohibited, age_blocked, intel_pending=intel_pending)
 
     # 5. Profile card (mod-facing, coarse data only, no raw values).
     card = ProfileCard(
@@ -386,20 +655,21 @@ async def perform_check(
     )
     card_dict = card.to_dict()
 
-    # 6. Persist. Hashes are kept for pass/review; rejected attempts store no
-    #    hash rows (no trusted-member fingerprint registration).
+    # 6. Persist. Hashes are kept for pass/review and score-blocked cases.
+    #    Prohibited/invalid/intel-failed attempts store no hashes and never
+    #    enter the trusted-member index.
     retention_days = int(guild.get("review_retention_days", 30))
     coarse_expires = now + dt.timedelta(days=retention_days)
     hash_expires = now + dt.timedelta(days=int(guild.get("hash_retention_days", 90)))
-    fp_hashes = [fp_hash] + ([device_hash] if device_hash else [])
+    fp_hashes = [value for value in (fp_hash, device_hash, versioned_hash) if value]
     hashes = {
         HASH_KIND_IP: ip_hash,
         HASH_KIND_SUBNET: subnet_hash,
         HASH_KIND_FINGERPRINT: fp_hashes,
     }
 
-    if status in (STATUS_APPROVED, STATUS_REVIEW):
-        hash_status = HASH_STATUS_VERIFIED if status == STATUS_APPROVED else "review"
+    if status in (STATUS_APPROVED, STATUS_REVIEW) and not intel_pending_decision and not intel_pending:
+        hash_status = HASH_STATUS_VERIFIED if status == STATUS_APPROVED else STATUS_REVIEW
         await repo.upsert_hashes(
             guild_id, discord_id, username, verification_id, hashes, hash_status, hash_expires
         )
@@ -412,9 +682,6 @@ async def perform_check(
         "points": result.points,
         "clean_pct": result.clean_pct,
         "card": card_dict,
-        "ip_hash": ip_hash,
-        "subnet_hash": subnet_hash,
-        "fingerprint_hash": fp_hash,
         "review_reason": review_reason,
         "attempts": attempts,
         "rejection_code": rejection_code,
@@ -422,7 +689,16 @@ async def perform_check(
         "coarse_expires_at": coarse_expires,
         "expires_at": coarse_expires,
     }
-    if status in (STATUS_APPROVED, STATUS_BLOCKED):
+    avoid_hashes = prohibited or intel_invalid or intel_pending_decision
+    if avoid_hashes:
+        update_fields["ip_hash"] = None
+        update_fields["subnet_hash"] = None
+        update_fields["fingerprint_hash"] = None
+    else:
+        update_fields["ip_hash"] = ip_hash
+        update_fields["subnet_hash"] = subnet_hash
+        update_fields["fingerprint_hash"] = fp_hash
+    if status in (STATUS_APPROVED, STATUS_BLOCKED) and not intel_pending:
         update_fields["decided_at"] = now
     updated = await repo.update_verification(verification_id, update_fields) or {
         **verification,
@@ -444,6 +720,7 @@ async def perform_check(
         STATUS_APPROVED: "verification.exempt" if reason_code == "exempt" else "verification.passed",
         STATUS_REVIEW: "verification.review_queued",
         STATUS_BLOCKED: "verification.blocked",
+        STATUS_RETRY: "verification.failed",
     }.get(status, "verification.checked")
     await repo.add_audit(
         guild_id=guild_id,
@@ -463,11 +740,11 @@ async def perform_check(
         },
     )
 
-    fired_keys = {h.key for h in result.hits}
     decision_text = {
         STATUS_APPROVED: "approved",
         STATUS_REVIEW: "held for review",
         STATUS_BLOCKED: "rejected",
+        STATUS_RETRY: "retry pending",
     }.get(status, status)
     base_kwargs = dict(
         user_id=discord_id,
@@ -477,7 +754,7 @@ async def perform_check(
         summary=review_reason or USER_MESSAGES.get(reason_code, ""),
     )
     dedupe_base = f"verification:{verification_id}:attempt:{attempts}"
-    if attempts > 1:
+    if attempts > 1 and not intel_pending:
         await emit_event(
             repo, guild_id, "verification.retried",
             dedupe_key=f"{dedupe_base}:retried", detection="repeated_attempt", **base_kwargs,
@@ -516,6 +793,12 @@ async def perform_check(
             dedupe_key=f"{dedupe_base}:completed",
             detection="exempt" if reason_code == "exempt" else "checks_passed", **base_kwargs,
         )
+    elif reason_code in ("intel_unavailable", "invalid_input"):
+        await emit_event(
+            repo, guild_id, "verification.failed",
+            dedupe_key=f"{dedupe_base}:failed",
+            detection=reason_code, **base_kwargs,
+        )
     else:
         if "hosting" in flags:
             await emit_event(
@@ -542,7 +825,7 @@ async def perform_check(
                 dedupe_key=f"{dedupe_base}:hosting2",
                 detection="hosting", **base_kwargs,
             )
-    if fired_keys & {IP_MATCH_BANNED, SUBNET_MATCH_BANNED, NAME_SIMILARITY_BANNED}:
+    if fired_keys & {IP_MATCH_BANNED, SUBNET_MATCH_BANNED, NAME_SIMILARITY_BANNED} and not suppress_network_matches:
         await emit_event(
             repo, guild_id, "security.duplicate_account",
             dedupe_key=f"{dedupe_base}:duplicate",
@@ -558,14 +841,12 @@ async def perform_check(
             dedupe_key=f"{dedupe_base}:device",
             detection="device_hash_match", **base_kwargs,
         )
-    if fired_keys & {SUBNET_MATCH_BANNED, SUBNET_MATCH_VERIFIED}:
+    if fired_keys & {SUBNET_MATCH_BANNED, SUBNET_MATCH_VERIFIED} and not suppress_network_matches:
         await emit_event(
             repo, guild_id, "security.duplicate_account",
             dedupe_key=f"{dedupe_base}:subnet",
             detection="network_range_match", **base_kwargs,
         )
-    # One alert per attempt when an alt is caught or the verification is not
-    # approved. The bot pings the roles chosen with /cta logs config for these.
     alt_matches: set[str] = set()
     for key, label in (
         (IP_MATCH_BANNED, "shared network"),
@@ -578,9 +859,12 @@ async def perform_check(
         (FINGERPRINT_MATCH_PENDING, "shared device"),
         (NAME_SIMILARITY_BANNED, "similar name"),
     ):
-        if key in fired_keys:
+        if key in fired_keys and not (suppress_network_matches and key in {
+            IP_MATCH_BANNED, IP_MATCH_VERIFIED, IP_MATCH_PENDING,
+            SUBNET_MATCH_BANNED, SUBNET_MATCH_VERIFIED,
+        }):
             alt_matches.add(label)
-    if status != STATUS_APPROVED or alt_matches:
+    if (status != STATUS_APPROVED and reason_code not in ("intel_unavailable", "invalid_input")) or alt_matches:
         await emit_event(
             repo, guild_id, "security.alt_detected",
             dedupe_key=f"{dedupe_base}:alt",
@@ -588,7 +872,7 @@ async def perform_check(
             details={"status": status, "matches": sorted(alt_matches)},
             **base_kwargs,
         )
-    if attempts >= 3:
+    if attempts >= 3 and not intel_pending:
         await emit_event(
             repo, guild_id, "security.repeated_attempts",
             dedupe_key=f"{dedupe_base}:repeated",
@@ -612,7 +896,7 @@ async def perform_check(
         points=result.points,
         clean_pct=result.clean_pct,
         card=card_dict,
-        retryable=False,
+        retryable=retryable,
         reason_code=reason_code,
         message=USER_MESSAGES.get(reason_code, USER_MESSAGES["blocked"]),
     )

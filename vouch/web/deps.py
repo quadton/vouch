@@ -1,4 +1,4 @@
-"""Shared web helpers: cookies, sessions, CSRF, client IP, templates."""
+"""Shared web helpers: trusted client IP, cookies, sessions, CSRF, templates."""
 from __future__ import annotations
 
 import datetime as dt
@@ -11,6 +11,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import RedirectResponse
 
 from ..crypto import sign_value, verify_value
+from ..intel.iputil import normalize_ip
 
 SESSION_COOKIE = "vouch_session"
 STATE_COOKIE = "vouch_oauth_state"
@@ -19,31 +20,170 @@ SESSION_TTL = 8 * 3600
 STATE_TTL = 600
 PENDING_TTL = 2 * 3600
 
+_PROXY_NETWORKS_CACHE: dict[str, list[ipaddress.IPv4Network | ipaddress.IPv6Network]] = {}
 
-def client_ip(request: Request) -> str:
-    """Real client IP. Proxy headers are only trusted when configured."""
-    settings = request.app.state.settings
-    candidates: list[str] = []
-    if settings.trust_proxy_headers:
-        xff = request.headers.get("x-forwarded-for", "")
-        if xff:
-            candidates.extend(part.strip() for part in xff.split(","))
-        real_ip = request.headers.get("x-real-ip", "").strip()
-        if real_ip:
-            candidates.append(real_ip)
-    if request.client and request.client.host:
-        candidates.append(request.client.host)
-    for cand in candidates:
-        if not cand:
+
+def trusted_proxy_networks(settings: Any) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """Parse TRUSTED_PROXY_CIDRS. Invalid entries are ignored (fail closed)."""
+    if not bool(getattr(settings, "trust_proxy_headers", False)):
+        return []
+    raw = str(getattr(settings, "trusted_proxy_cidrs", "") or "")
+    if raw in _PROXY_NETWORKS_CACHE:
+        return _PROXY_NETWORKS_CACHE[raw]
+    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for part in raw.replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
             continue
         try:
-            ip = ipaddress.ip_address(cand)
+            network = ipaddress.ip_network(part, strict=False)
         except ValueError:
+            # A malformed CIDR must not silently become "trust everything".
             continue
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-            ip = ip.ipv4_mapped
-        return str(ip)
-    return "0.0.0.0"
+        if network.version == 4 and network.prefixlen == 0:
+            continue
+        if network.version == 6 and network.prefixlen == 0:
+            continue
+        networks.append(network)
+    _PROXY_NETWORKS_CACHE[raw] = networks
+    return networks
+
+
+def _canonical_ip(value: str) -> str | None:
+    try:
+        return normalize_ip(value)
+    except ValueError:
+        return None
+
+
+def _ip_in_networks(ip: str, networks: list[Any]) -> bool:
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(address in network for network in networks)
+
+
+def _parse_hop_value(raw: str) -> str:
+    """Parse one Forwarded for= value or X-Forwarded-For entry.
+
+    Accepts quotes, IPv4, IPv6, [IPv6]:port and IPv4:port. Raises ValueError on
+    malformed or ambiguous values.
+    """
+    value = raw.strip().strip('"').strip()
+    if not value or value.lower() == "unknown" or len(value) > 80:
+        raise ValueError("malformed forwarding entry")
+    if value.startswith("["):
+        end = value.find("]")
+        if end == -1:
+            raise ValueError("malformed IPv6 forwarding entry")
+        host = value[1:end]
+        rest = value[end + 1:]
+        if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+            raise ValueError("malformed port in forwarding entry")
+        canonical = _canonical_ip(host)
+        if canonical is None:
+            raise ValueError("invalid forwarding address")
+        return canonical
+    # IPv4 with optional port (single colon), or bare IPv4/IPv6.
+    if value.count(":") == 1 and "." in value:
+        host, _, port = value.partition(":")
+        if not port.isdigit():
+            raise ValueError("malformed port in forwarding entry")
+        canonical = _canonical_ip(host)
+        if canonical is None or ":" in canonical:
+            raise ValueError("invalid forwarding address")
+        return canonical
+    canonical = _canonical_ip(value)
+    if canonical is None:
+        raise ValueError("invalid forwarding address")
+    return canonical
+
+
+def _parse_forwarded_header(value: str) -> list[str]:
+    entries: list[str] = []
+    for element in value.split(","):
+        element = element.strip()
+        if not element:
+            raise ValueError("malformed Forwarded header")
+        found_for = False
+        for param in element.split(";"):
+            param = param.strip()
+            if not param:
+                continue
+            name, sep, val = param.partition("=")
+            if not sep:
+                raise ValueError("malformed Forwarded parameter")
+            if name.strip().lower() == "for":
+                entries.append(_parse_hop_value(val))
+                found_for = True
+        if not found_for:
+            raise ValueError("Forwarded element has no for= value")
+    if not entries:
+        raise ValueError("empty Forwarded header")
+    return entries
+
+
+def _parse_xff_header(value: str) -> list[str]:
+    if not value.strip():
+        raise ValueError("empty X-Forwarded-For header")
+    entries = []
+    for part in value.split(","):
+        entries.append(_parse_hop_value(part))
+    if len(entries) > 20:
+        raise ValueError("forwarding chain is too long")
+    return entries
+
+
+def resolve_client_ip(request: Request) -> str:
+    """Return the real client address, or raise ValueError on a bad chain.
+
+    Forwarded headers are trusted ONLY when TRUST_PROXY_HEADERS is true AND the
+    direct TCP peer belongs to a configured TRUSTED_PROXY_CIDRS network. The
+    chain is walked from the trusted side; the first untrusted hop is the
+    client. Earlier entries cannot be trusted because the client can add them.
+    """
+    settings = request.app.state.settings
+    peer_host = request.client.host if request.client else ""
+    peer = _canonical_ip(peer_host) if peer_host else None
+    if peer is None:
+        # No valid direct peer (in-process test clients, unix sockets): fail
+        # closed and ignore forwarding headers.
+        return "0.0.0.0"
+    networks = trusted_proxy_networks(settings)
+    if not networks or not _ip_in_networks(peer, networks):
+        return peer
+
+    forwarded = request.headers.get("forwarded")
+    xff = request.headers.get("x-forwarded-for")
+    x_real = request.headers.get("x-real-ip")
+    chain: list[str] | None = None
+    if forwarded is not None:
+        chain = _parse_forwarded_header(forwarded)
+    elif xff is not None:
+        chain = _parse_xff_header(xff)
+    elif x_real is not None:
+        chain = [_parse_hop_value(x_real)]
+    if not chain:
+        return peer
+
+    current = peer
+    for hop in reversed(chain):
+        if not _ip_in_networks(current, networks):
+            break
+        if _ip_in_networks(hop, networks):
+            current = hop
+            continue
+        return hop
+    return current
+
+
+def client_ip(request: Request) -> str:
+    """Client IP safe for rate limiting and verification.
+
+    Raises ValueError when a trusted proxy sends a malformed forwarding chain.
+    """
+    return resolve_client_ip(request)
 
 
 def cookie_domain_secure(request: Request) -> bool:
@@ -129,6 +269,8 @@ def safe_next(next_url: str | None, fallback: str = "/dashboard") -> str:
         return fallback
     if not next_url.startswith("/") or next_url.startswith("//") or "\\" in next_url:
         return fallback
+    if "\r" in next_url or "\n" in next_url or "\t" in next_url:
+        return fallback
     parsed = urlparse(next_url)
     if parsed.scheme or parsed.netloc:
         return fallback
@@ -189,10 +331,28 @@ async def mod_from_post(request: Request, guild_id: int) -> dict[str, Any]:
     return session
 
 
-def rate_limit(request: Request, key: str, limit: int, window: float) -> None:
-    ip = client_ip(request)
-    # Rate-limit key uses the IP in memory only; nothing is stored.
-    allowed = request.app.state.limiter.allow(f"{key}:{ip}", limit, window)
+async def rate_limit(
+    request: Request,
+    key: str,
+    limit: int,
+    window: float,
+    *,
+    scope: str = "",
+) -> None:
+    try:
+        ip = client_ip(request)
+    except ValueError:
+        # Malformed proxy chain: key on the direct peer so the request cannot
+        # evade limits by sending garbage headers.
+        peer = request.client.host if request.client else "unknown"
+        ip = f"badchain:{peer}"
+    composite = f"{key}:{scope}:{ip}" if scope else f"{key}:{ip}"
+    limiter = request.app.state.limiter
+    allow_async = getattr(limiter, "allow_async", None)
+    if allow_async is not None:
+        allowed = await allow_async(composite, limit, window)
+    else:
+        allowed = limiter.allow(composite, limit, window)
     if not allowed:
         raise HTTPException(status_code=429, detail="Too many requests. Wait a moment and try again.")
 

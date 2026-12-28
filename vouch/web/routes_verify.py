@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from ..crypto import new_token, normalize_ip, token_hash
+from ..crypto import new_token, normalize_ip, pkce_challenge, state_hash, token_hash
 from ..logging_system import emit_event
 from ..models import (
     STATUS_APPROVED,
@@ -37,7 +37,7 @@ from .deps import (
     set_pending,
     set_session,
 )
-from .oauth import DiscordOAuthError, DiscordUser
+from .oauth import ALLOWED_FLOWS, DiscordOAuth, DiscordOAuthError, DiscordUser
 
 router = APIRouter()
 
@@ -46,6 +46,7 @@ class CheckRequest(BaseModel):
     fingerprint: str = Field(default="", max_length=512)
     device_fingerprint: str = Field(default="", max_length=512)
     timezone: str | None = Field(default=None, max_length=64)
+    fingerprint_version: str = Field(default="", max_length=16)
 
 
 def _verify_path_parts(path: str) -> tuple[int, str] | None:
@@ -114,13 +115,35 @@ async def verify_landing(request: Request, guild_id: int, token: str):
 @router.get("/auth/login")
 async def auth_login(request: Request, flow: str = "verify", next: str = "/dashboard"):
     settings = request.app.state.settings
+    await rate_limit(
+        request, "auth-login",
+        limit=max(1, int(getattr(settings, "oauth_rate_limit", 20))),
+        window=max(1, int(getattr(settings, "oauth_window_seconds", 60))),
+    )
     if not settings.discord_client_id or not settings.discord_client_secret or not settings.session_secret:
         raise HTTPException(status_code=500, detail="Discord OAuth is not configured")
+    if flow not in ALLOWED_FLOWS:
+        flow = "verify"
     next_url = safe_next(next, "/dashboard" if flow != "verify" else "/")
-    state = new_token(24)
-    state_token = sign_state(settings.session_secret, {"state": state, "next": next_url, "flow": flow})
+    state = new_token(32)
+    # PKCE S256 is supported by Discord's authorization code grant.
+    code_verifier = new_token(48)
+    code_challenge = pkce_challenge(code_verifier)
+    state_token = sign_state(
+        settings.session_secret,
+        {"state": state, "next": next_url, "flow": flow, "code_verifier": code_verifier},
+    )
+    create_state = getattr(request.app.state.repo, "create_oauth_state", None)
+    if create_state is not None:
+        await create_state(
+            state_hash(settings.session_secret, state),
+            dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=STATE_TTL),
+        )
     scope = "identify guilds" if flow == "dashboard" else "identify"
-    url = request.app.state.oauth.authorize_url(state=state, scopes=scope)
+    try:
+        url = request.app.state.oauth.authorize_url(state=state, scopes=scope, code_challenge=code_challenge)
+    except DiscordOAuthError:
+        raise HTTPException(status_code=500, detail="OAuth is not configured correctly")
     response = RedirectResponse(url=url, status_code=302)
     set_cookie(response, request, STATE_COOKIE, state_token, STATE_TTL)
     return response
@@ -142,6 +165,11 @@ def verify_state(secret: str, token: str) -> dict[str, Any] | None:
 async def auth_callback(request: Request, code: str | None = None, state: str | None = None, error: str | None = None):
     settings = request.app.state.settings
     repo = request.app.state.repo
+    await rate_limit(
+        request, "auth-callback",
+        limit=max(1, int(getattr(settings, "oauth_rate_limit", 20))),
+        window=max(1, int(getattr(settings, "oauth_window_seconds", 60))),
+    )
 
     if error or not code or not state:
         return render(request, "error.html", {"title": "Sign-in cancelled", "message": "Discord sign-in was cancelled or failed."}, status_code=400)
@@ -152,15 +180,34 @@ async def auth_callback(request: Request, code: str | None = None, state: str | 
 
     if not state_data or not constant_time_equals(str(state_data.get("state", "")), str(state)):
         return render(request, "error.html", {"title": "Sign-in expired", "message": "Your sign-in session expired. Go back and try again."}, status_code=400)
+    if int(state_data.get("exp", 0)) < int(dt.datetime.now(dt.timezone.utc).timestamp()):
+        return render(request, "error.html", {"title": "Sign-in expired", "message": "Your sign-in session expired. Go back and try again."}, status_code=400)
+
+    # Single-use state: the server-side record must still be unconsumed.
+    consume_state = getattr(repo, "consume_oauth_state", None)
+    if consume_state is not None:
+        if not await consume_state(
+            state_hash(settings.session_secret, state),
+            dt.datetime.now(dt.timezone.utc),
+        ):
+            return render(request, "error.html", {"title": "Sign-in expired", "message": "Your sign-in session expired. Go back and try again."}, status_code=400)
 
     oauth = request.app.state.oauth
     try:
-        access_token = await oauth.exchange_code(code)
+        code_verifier = str(state_data.get("code_verifier") or "") or None
+        try:
+            access_token = await oauth.exchange_code(code, code_verifier=code_verifier)
+        except TypeError:
+            access_token = await oauth.exchange_code(code)
         user: DiscordUser = await oauth.get_user(access_token)
-    except DiscordOAuthError:
+    except Exception:
+        # Provider errors are never shown to the user; no token or response
+        # body is logged here.
         return render(request, "error.html", {"title": "Sign-in failed", "message": "Discord sign-in failed. Try again in a moment."}, status_code=502)
 
     flow = state_data.get("flow", "verify")
+    if flow not in ALLOWED_FLOWS:
+        flow = "verify"
     next_url = safe_next(state_data.get("next"), "/dashboard")
 
     session: dict[str, Any] = {
@@ -177,7 +224,7 @@ async def auth_callback(request: Request, code: str | None = None, state: str | 
     if flow == "dashboard":
         try:
             guilds = await oauth.get_user_guilds(access_token)
-        except DiscordOAuthError:
+        except Exception:
             guilds = []
         configured = {int(g["id"]) for g in await repo.list_guilds()}
         manageable = sorted({
@@ -205,20 +252,33 @@ async def auth_callback(request: Request, code: str | None = None, state: str | 
         if token_row.get("used_at") is not None or token_row["expires_at"] <= now:
             return render(request, "error.html", {"title": "Link expired", "message": "This verification link was already used or has expired. Ask a moderator for a new link."}, status_code=400)
 
-        if not await repo.consume_token(t_hash, now):
-            return render(request, "error.html", {"title": "Link expired", "message": "This verification link was already used or has expired."}, status_code=400)
-
         guild = await repo.ensure_guild(guild_id)
-        verification = await repo.create_verification(
-            guild_id=guild_id,
-            discord_id=int(user.id),
-            username=user.username,
-            display_name=user.global_name or "",
-            invite_code=token_row.get("invite_code"),
-            join_method=token_row.get("join_method") or "unknown",
-            token_hash=t_hash,
-            review_retention_days=int(guild.get("review_retention_days", 30)),
-        )
+        start_fn = getattr(repo, "start_verification_from_token", None)
+        if start_fn is not None:
+            verification = await start_fn(
+                token_hash=t_hash,
+                guild_id=guild_id,
+                discord_id=int(user.id),
+                username=user.username,
+                display_name=user.global_name or "",
+                now=now,
+                review_retention_days=int(guild.get("review_retention_days", 30)),
+            )
+            if not verification:
+                return render(request, "error.html", {"title": "Link expired", "message": "This verification link was already used or has expired."}, status_code=400)
+        else:
+            if not await repo.consume_token(t_hash, now):
+                return render(request, "error.html", {"title": "Link expired", "message": "This verification link was already used or has expired."}, status_code=400)
+            verification = await repo.create_verification(
+                guild_id=guild_id,
+                discord_id=int(user.id),
+                username=user.username,
+                display_name=user.global_name or "",
+                invite_code=token_row.get("invite_code"),
+                join_method=token_row.get("join_method") or "unknown",
+                token_hash=t_hash,
+                review_retention_days=int(guild.get("review_retention_days", 30)),
+            )
         await emit_event(
             repo, guild_id, "verification.started",
             dedupe_key=f"verification:{verification['id']}:started",
@@ -282,13 +342,22 @@ async def verify_check_page(request: Request):
 
 @router.post("/api/verify/check")
 async def api_verify_check(request: Request, body: CheckRequest):
-    rate_limit(request, "verify-check", limit=8, window=60)
+    settings = request.app.state.settings
+    await rate_limit(
+        request, "verify-check",
+        limit=max(1, int(getattr(settings, "verify_check_rate_limit", 8))),
+        window=max(1, int(getattr(settings, "verify_check_window_seconds", 60))),
+    )
     session = get_session(request)
     pending = get_pending(request)
     if not session or not pending or int(pending.get("uid", 0)) != int(session.get("uid", 0)):
         raise HTTPException(status_code=401, detail="Sign in with Discord first.")
     if not check_csrf(request, request.headers.get("x-csrf-token")):
         raise HTTPException(status_code=403, detail="Security check failed. Reload the page and try again.")
+    await rate_limit(
+        request, "verify-check-account", limit=12, window=60,
+        scope=f"{pending.get('guild_id')}:{pending.get('uid')}",
+    )
 
     repo = request.app.state.repo
     verification = await repo.get_verification(pending["vid"])
@@ -328,7 +397,7 @@ async def api_verify_check(request: Request, body: CheckRequest):
                 ],
             }
         )
-    if status not in (STATUS_VERIFYING, "pending"):
+    if status not in (STATUS_VERIFYING, "pending", STATUS_RETRY):
         raise HTTPException(status_code=409, detail="This verification is no longer active. Ask a moderator for a new link.")
 
     if int(verification.get("attempts") or 0) >= 10:
@@ -340,11 +409,20 @@ async def api_verify_check(request: Request, body: CheckRequest):
         )
         raise HTTPException(status_code=429, detail="Too many attempts. Ask a moderator for help.")
 
-    raw_ip = client_ip(request)
     try:
+        raw_ip = client_ip(request)
         normalize_ip(raw_ip)
     except ValueError:
         raise HTTPException(status_code=400, detail="We could not read your network connection. Please try again later.")
+
+    # Optimistic atomic claim prevents two concurrent checks from both
+    # deciding the same verification row.
+    claimed_attempt: int | None = None
+    claim_fn = getattr(repo, "claim_verification_attempt", None)
+    if claim_fn is not None:
+        claimed_attempt = await claim_fn(verification["id"], int(verification.get("attempts") or 0))
+        if claimed_attempt is None:
+            raise HTTPException(status_code=409, detail="This verification is already in progress. Reload the page.")
 
     user = {
         "id": int(session["uid"]),
@@ -355,7 +433,7 @@ async def api_verify_check(request: Request, body: CheckRequest):
     try:
         outcome = await perform_check(
             repo=repo,
-            settings=request.app.state.settings,
+            settings=settings,
             intel=request.app.state.intel,
             verification=verification,
             guild=guild,
@@ -365,7 +443,11 @@ async def api_verify_check(request: Request, body: CheckRequest):
                 fingerprint=body.fingerprint or "",
                 browser_timezone=body.timezone,
                 device_fingerprint=body.device_fingerprint or "",
+                user_agent=request.headers.get("user-agent", ""),
+                accept_language=request.headers.get("accept-language", ""),
+                fingerprint_version=body.fingerprint_version or "",
             ),
+            claimed_attempt=claimed_attempt,
         )
     except Exception:
         await emit_event(
@@ -431,7 +513,12 @@ async def appeal_page(request: Request, guild_id: int | None = None):
 
 @router.post("/appeal")
 async def appeal_submit(request: Request):
-    rate_limit(request, "appeal", limit=5, window=300)
+    settings = request.app.state.settings
+    await rate_limit(
+        request, "appeal",
+        limit=max(1, int(getattr(settings, "appeal_rate_limit", 5))),
+        window=max(1, int(getattr(settings, "appeal_window_seconds", 300))),
+    )
     session = get_session(request)
     form = await request.form()
     if not check_csrf(request, str(form.get("csrf_token", ""))):

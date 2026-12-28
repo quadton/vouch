@@ -6,6 +6,8 @@ gateway bot is a separate long-running process (see vouch/bot/bot.py).
 """
 from __future__ import annotations
 
+import ipaddress
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -19,10 +21,11 @@ from .. import __version__
 from ..config import Settings, get_settings
 from ..intel.service import IntelService
 from ..ratelimit import RateLimiter
-from .deps import get_session
+from .deps import get_session, trusted_proxy_networks
 from .oauth import DiscordOAuth
 from . import routes_api, routes_dashboard, routes_verify
 
+log = logging.getLogger("vouch.web")
 BASE_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
@@ -65,19 +68,37 @@ def create_app(
     settings = settings or get_settings()
     owns_repo = repo is None
     owns_intel = intel is None
+    owns_oauth = oauth is None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.settings = settings
-        app.state.limiter = limiter or RateLimiter()
+        app.state.limiter = limiter or RateLimiter(redis_url=settings.redis_url)
         if app.state.repo is None:
             from ..db import Repository
 
             app.state.repo = await Repository.connect(settings.database_url)
         if app.state.intel is None:
+            disabled = settings.disabled_providers
             app.state.intel = IntelService.build(
-                ipqs_api_key=settings.ipqs_api_key,
+                ipqs_api_key="" if "ipqs" in disabled else settings.ipqs_api_key,
                 enable_free_geo=settings.enable_free_geo_lookup,
+                ipqs_strictness=settings.ipqs_strictness,
+                ipqs_allow_public_access_points=settings.ipqs_allow_public_access_points,
+                ipinfo_token="" if "ipinfo" in disabled else settings.ipinfo_token,
+                maxmind_account_id="" if "maxmind" in disabled else settings.maxmind_account_id,
+                maxmind_license_key="" if "maxmind" in disabled else settings.maxmind_license_key,
+                ip2proxy_api_key="" if "ip2proxy" in disabled else settings.ip2proxy_api_key,
+                ip2proxy_package=settings.ip2proxy_package,
+                provider_timeout=settings.provider_timeout,
+                provider_retries=settings.provider_retries,
+                provider_cache_ttl=settings.provider_cache_ttl,
+                provider_concurrency=settings.provider_concurrency,
+                circuit_failure_threshold=settings.circuit_failure_threshold,
+                circuit_reset_seconds=settings.circuit_reset_seconds,
+                intel_cache_dir=settings.intel_cache_dir,
+                confirmed_min_confidence=settings.intel_confirmed_min_confidence,
+                probable_min_confidence=settings.intel_probable_min_confidence,
             )
         if app.state.oauth is None:
             app.state.oauth = DiscordOAuth(
@@ -85,6 +106,11 @@ def create_app(
                 client_secret=settings.discord_client_secret,
                 redirect_url=settings.oauth_redirect_url,
             )
+        if settings.intel_refresh_enabled and hasattr(app.state.intel, "start_background_refresh"):
+            try:
+                await app.state.intel.start_background_refresh(settings.intel_refresh_interval_seconds)
+            except Exception:
+                log.exception("Could not start intelligence dataset refresh")
         try:
             yield
         finally:
@@ -92,6 +118,13 @@ def create_app(
                 await app.state.repo.close()
             if owns_intel and app.state.intel is not None:
                 await app.state.intel.close()
+            if owns_oauth and app.state.oauth is not None:
+                close_oauth = getattr(app.state.oauth, "close", None)
+                if close_oauth is not None:
+                    await close_oauth()
+            close_limiter = getattr(app.state.limiter, "close", None)
+            if close_limiter is not None:
+                await close_limiter()
 
     app = FastAPI(
         title="CTA Verification",
@@ -110,6 +143,35 @@ def create_app(
     app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
     @app.middleware("http")
+    async def request_size_limit(request: Request, call_next):
+        try:
+            limit = int(getattr(settings, "max_request_bytes", 131072) or 131072)
+        except (TypeError, ValueError):
+            limit = 131072
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > limit:
+                    if request.url.path.startswith("/api/"):
+                        return JSONResponse({"error": "Request is too large."}, status_code=413)
+                    return templates.TemplateResponse(
+                        request,
+                        "error.html",
+                        {"title": "Request too large", "message": "The request is too large."},
+                        status_code=413,
+                    )
+            except ValueError:
+                if request.url.path.startswith("/api/"):
+                    return JSONResponse({"error": "Invalid Content-Length."}, status_code=400)
+                return templates.TemplateResponse(
+                    request,
+                    "error.html",
+                    {"title": "Bad request", "message": "The request could not be read."},
+                    status_code=400,
+                )
+        return await call_next(request)
+
+    @app.middleware("http")
     async def security_headers(request: Request, call_next):
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -121,9 +183,38 @@ def create_app(
             "default-src 'self'; img-src 'self' https://cdn.discordapp.com data:; "
             "style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
         )
+        # CORS is intentionally disabled: no Access-Control-Allow-Origin header.
+        is_https = request.url.scheme == "https"
+        if not is_https and settings.trust_proxy_headers and request.headers.get("x-forwarded-proto", "").lower() == "https":
+            # Only trust X-Forwarded-Proto from a configured trusted proxy peer.
+            peer = request.client.host if request.client else ""
+            networks = trusted_proxy_networks(settings)
+            try:
+                address = ipaddress.ip_address(peer)
+                is_https = any(address in network for network in networks)
+            except ValueError:
+                is_https = False
+        hsts_seconds = int(getattr(settings, "hsts_seconds", 0) or 0)
+        if is_https and (settings.cookie_secure or hsts_seconds > 0):
+            response.headers.setdefault(
+                "Strict-Transport-Security",
+                f"max-age={hsts_seconds or 31536000}; includeSubDomains",
+            )
         if request.url.path.startswith(("/verify", "/api", "/dashboard", "/auth")):
             response.headers.setdefault("Cache-Control", "no-store")
         return response
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception):
+        log.exception("Unhandled request error on %s", request.url.path)
+        if request.url.path.startswith("/api/"):
+            return JSONResponse({"error": "Something went wrong."}, status_code=500)
+        return templates.TemplateResponse(
+            request,
+            "error.html",
+            {"title": "Request failed", "message": "Something went wrong. Try again in a moment."},
+            status_code=500,
+        )
 
     @app.exception_handler(HTTPException)
     async def http_exception_handler(request: Request, exc: HTTPException):

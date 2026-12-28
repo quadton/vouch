@@ -1,6 +1,7 @@
 """Environment-based configuration.
 
 All secrets come from environment variables. Nothing is ever written to disk.
+New optional settings have safe defaults so existing deployments keep working.
 """
 from __future__ import annotations
 
@@ -32,6 +33,29 @@ def _int(name: str, default: int) -> int:
         return default
 
 
+def _float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+def _csv_set(name: str) -> frozenset[str]:
+    return frozenset(part.strip().lower() for part in os.getenv(name, "").split(",") if part.strip())
+
+
+def _csv_ids(name: str) -> frozenset[int]:
+    values: set[int] = set()
+    for part in os.getenv(name, "").split(","):
+        part = part.strip()
+        if part.isdigit():
+            values.add(int(part))
+    return frozenset(values)
+
+
 @dataclass(frozen=True)
 class Settings:
     discord_client_id: str
@@ -50,14 +74,49 @@ class Settings:
     hash_retention_days: int
     review_retention_days: int
     token_ttl_minutes: int
+    # ---- hardened / multi-provider additions (all optional) ----
+    trusted_proxy_cidrs: str = ""
+    hash_pepper_previous: str = ""
+    # Optional intelligence providers
+    ipqs_strictness: int = 1
+    ipqs_allow_public_access_points: bool = True
+    ipinfo_token: str = ""
+    maxmind_account_id: str = ""
+    maxmind_license_key: str = ""
+    ip2proxy_api_key: str = ""
+    ip2proxy_package: str = "PX11"
+    disabled_providers: frozenset[str] = frozenset()
+    # Provider resilience and policy
+    provider_timeout: float = 4.0
+    provider_retries: int = 2
+    provider_cache_ttl: float = 300.0
+    provider_concurrency: int = 8
+    circuit_failure_threshold: int = 5
+    circuit_reset_seconds: float = 60.0
+    intel_cache_dir: str = ""
+    intel_refresh_enabled: bool = False
+    intel_refresh_interval_seconds: int = 21600
+    intel_failure_policy: str = "retry"
+    intel_confirmed_min_confidence: float = 0.7
+    intel_probable_min_confidence: float = 0.45
+    subnet_rules: str = ""
+    # Abuse protection and web hardening
+    redis_url: str = ""
+    hsts_seconds: int = 0
+    max_request_bytes: int = 131072
+    verify_check_rate_limit: int = 8
+    verify_check_window_seconds: int = 60
+    oauth_rate_limit: int = 20
+    oauth_window_seconds: int = 60
+    appeal_rate_limit: int = 5
+    appeal_window_seconds: int = 300
 
     @classmethod
     def from_env(cls) -> "Settings":
-        admins: set[int] = set()
-        for part in os.getenv("SUPERADMIN_IDS", "").split(","):
-            part = part.strip()
-            if part.isdigit():
-                admins.add(int(part))
+        admins = _csv_ids("SUPERADMIN_IDS")
+        failure_policy = os.getenv("INTEL_FAILURE_POLICY", "retry").strip().lower()
+        if failure_policy not in {"retry", "review", "block"}:
+            failure_policy = "retry"
         return cls(
             discord_client_id=os.getenv("DISCORD_CLIENT_ID", "").strip(),
             discord_client_secret=os.getenv("DISCORD_CLIENT_SECRET", "").strip(),
@@ -74,11 +133,43 @@ class Settings:
             trust_proxy_headers=_bool("TRUST_PROXY_HEADERS", False),
             cookie_secure=_bool("COOKIE_SECURE", False),
             ipqs_api_key=os.getenv("IPQS_API_KEY", "").strip(),
-            enable_free_geo_lookup=_bool("ENABLE_FREE_GEO_LOOKUP", True),
-            superadmin_ids=frozenset(admins),
+            enable_free_geo_lookup=_bool("ENABLE_FREE_GEO_LOOKUP", False),
+            superadmin_ids=admins,
             hash_retention_days=_int("HASH_RETENTION_DAYS", 90),
             review_retention_days=_int("REVIEW_RETENTION_DAYS", 30),
             token_ttl_minutes=_int("TOKEN_TTL_MINUTES", 1440),
+            trusted_proxy_cidrs=os.getenv("TRUSTED_PROXY_CIDRS", "").strip(),
+            hash_pepper_previous=os.getenv("HASH_PEPPER_PREVIOUS", "").strip(),
+            ipqs_strictness=max(0, min(2, _int("IPQS_STRICTNESS", 1))),
+            ipqs_allow_public_access_points=_bool("IPQS_ALLOW_PUBLIC_ACCESS_POINTS", True),
+            ipinfo_token=os.getenv("IPINFO_TOKEN", "").strip(),
+            maxmind_account_id=os.getenv("MAXMIND_ACCOUNT_ID", "").strip(),
+            maxmind_license_key=os.getenv("MAXMIND_LICENSE_KEY", "").strip(),
+            ip2proxy_api_key=os.getenv("IP2PROXY_API_KEY", "").strip(),
+            ip2proxy_package=os.getenv("IP2PROXY_PACKAGE", "PX11").strip() or "PX11",
+            disabled_providers=_csv_set("INTEL_DISABLED_PROVIDERS"),
+            provider_timeout=_float("INTEL_PROVIDER_TIMEOUT", 4.0),
+            provider_retries=_int("INTEL_PROVIDER_RETRIES", 2),
+            provider_cache_ttl=_float("INTEL_PROVIDER_CACHE_TTL", 300.0),
+            provider_concurrency=_int("INTEL_PROVIDER_CONCURRENCY", 8),
+            circuit_failure_threshold=_int("INTEL_CIRCUIT_FAILURE_THRESHOLD", 5),
+            circuit_reset_seconds=_float("INTEL_CIRCUIT_RESET_SECONDS", 60.0),
+            intel_cache_dir=os.getenv("INTEL_CACHE_DIR", "").strip(),
+            intel_refresh_enabled=_bool("INTEL_REFRESH_ENABLED", False),
+            intel_refresh_interval_seconds=_int("INTEL_REFRESH_INTERVAL_SECONDS", 21600),
+            intel_failure_policy=failure_policy,
+            intel_confirmed_min_confidence=min(1.0, max(0.0, _float("INTEL_CONFIRMED_MIN_CONFIDENCE", 0.7))),
+            intel_probable_min_confidence=min(1.0, max(0.0, _float("INTEL_PROBABLE_MIN_CONFIDENCE", 0.45))),
+            subnet_rules=os.getenv("SUBNET_MATCH_RULES_JSON", "").strip(),
+            redis_url=os.getenv("REDIS_URL", "").strip(),
+            hsts_seconds=_int("HSTS_SECONDS", 0),
+            max_request_bytes=_int("MAX_REQUEST_BYTES", 131072),
+            verify_check_rate_limit=_int("VERIFY_CHECK_RATE_LIMIT", 8),
+            verify_check_window_seconds=_int("VERIFY_CHECK_WINDOW_SECONDS", 60),
+            oauth_rate_limit=_int("OAUTH_RATE_LIMIT", 20),
+            oauth_window_seconds=_int("OAUTH_WINDOW_SECONDS", 60),
+            appeal_rate_limit=_int("APPEAL_RATE_LIMIT", 5),
+            appeal_window_seconds=_int("APPEAL_WINDOW_SECONDS", 300),
         )
 
     def require(self, *names: str) -> None:

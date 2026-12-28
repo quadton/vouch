@@ -17,9 +17,15 @@ The verify page, moderator dashboard and JSON API can run as a Vercel Python ser
    | `SESSION_SECRET` | long random secret (same as bot is fine) |
    | `HASH_PEPPER` | long random secret — **must equal the bot's `HASH_PEPPER`** |
    | `TRUST_PROXY_HEADERS` | `true` (Vercel sets `X-Forwarded-For`) |
+   | `TRUSTED_PROXY_CIDRS` | comma-separated proxy network ranges for your Vercel deployment (required; an empty or malformed list ignores forwarding headers and fails closed) |
    | `COOKIE_SECURE` | `true` |
-   | `IPQS_API_KEY` | optional |
-   | `ENABLE_FREE_GEO_LOOKUP` | `true` or `false` |
+   | `IPQS_API_KEY` | optional — VPN/proxy/Tor detection |
+   | `IPINFO_TOKEN` | optional — requires IPinfo **Plus or Max** for privacy fields |
+   | `MAXMIND_ACCOUNT_ID` / `MAXMIND_LICENSE_KEY` | optional — GeoIP2 Insights / Anonymous Plus web service |
+   | `IP2PROXY_API_KEY` / `IP2PROXY_PACKAGE` | optional — default package `PX11` |
+   | `INTEL_FAILURE_POLICY` | `retry` (default), `review` or `block` when intelligence is unavailable |
+   | `REDIS_URL` | optional — shared rate limits across instances |
+   | `ENABLE_FREE_GEO_LOOKUP` | `false` (default) or `true`; context only, never clean proof |
    | `SUPERADMIN_IDS` | optional comma-separated Discord IDs |
 
    Do **not** set `DISCORD_BOT_TOKEN` on Vercel.
@@ -32,5 +38,7 @@ The verify page, moderator dashboard and JSON API can run as a Vercel Python ser
 
 - The serverless function includes templates, static files, bundled intel data and migrations through `includeFiles` in `vercel.json`.
 - `asyncio` connection pools are per instance; the pooled Supabase URL handles the connection count. If you see connection limits, lower traffic or move the web app to a single process.
-- Rate limits are in memory per instance. Add Vercel WAF or another edge rate limit for strict global limits.
+- Rate limits are in memory per instance unless `REDIS_URL` is set. For strict global limits, use Redis or add Vercel WAF / edge rate limiting.
+- Without a privacy-capable provider (IPQS, IPinfo Plus/Max, MaxMind or IP2Proxy), normal members are held in the safe retry state (or `INTEL_FAILURE_POLICY`). Local datasets alone confirm Tor and hosting context but cannot confirm a clean connection.
+- `TRUST_PROXY_HEADERS=true` is not safe on its own: set `TRUSTED_PROXY_CIDRS` to the Vercel proxy ranges that reach the deployment. Forwarding headers from other peers are ignored.
 - Custom domains: update `OAUTH_REDIRECT_URL`, `PUBLIC_BASE_URL` and the Discord redirect entry together.

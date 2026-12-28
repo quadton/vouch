@@ -36,6 +36,7 @@ class FakeRepo:
         self.audit: list[dict[str, Any]] = []
         self.exemptions: dict[tuple[int, int], dict[str, Any]] = {}
         self.log_events: list[dict[str, Any]] = []
+        self.oauth_states: dict[str, dict[str, Any]] = {}
         self._appeal_seq = 0
 
     # ---- guilds
@@ -113,6 +114,72 @@ class FakeRepo:
 
     async def count_tokens_for_user(self, guild_id: int, discord_id: int, since: dt.datetime) -> int:
         return sum(1 for t in self.tokens.values() if t["guild_id"] == guild_id and t["discord_id"] == discord_id and t["created_at"] >= since)
+
+    async def create_oauth_state(self, state_hash: str, expires_at: dt.datetime) -> None:
+        existing = self.oauth_states.get(state_hash)
+        if existing:
+            existing["expires_at"] = max(existing["expires_at"], expires_at)
+            existing["used_at"] = None
+            return
+        self.oauth_states[state_hash] = {
+            "state_hash": state_hash,
+            "created_at": _now(),
+            "expires_at": expires_at,
+            "used_at": None,
+        }
+
+    async def consume_oauth_state(self, state_hash: str, now: dt.datetime) -> bool:
+        row = self.oauth_states.get(state_hash)
+        if not row or row["used_at"] is not None or row["expires_at"] <= now:
+            return False
+        row["used_at"] = now
+        return True
+
+    async def start_verification_from_token(
+        self,
+        *,
+        token_hash: str,
+        guild_id: int,
+        discord_id: int,
+        username: str,
+        display_name: str,
+        now: dt.datetime,
+        review_retention_days: int,
+    ) -> dict[str, Any] | None:
+        token_row = self.tokens.get(token_hash)
+        if not token_row:
+            return None
+        if token_row["guild_id"] != guild_id or token_row["discord_id"] != discord_id:
+            return None
+        if token_row["used_at"] is not None or token_row["expires_at"] <= now:
+            return None
+        token_row["used_at"] = now
+        for v in self.verifications.values():
+            if v["guild_id"] == guild_id and v["discord_id"] == discord_id and v["status"] in ("pending", "verifying", "retry"):
+                v["status"] = "expired"
+                v["updated_at"] = now
+        return await self.create_verification(
+            guild_id=guild_id,
+            discord_id=discord_id,
+            username=username,
+            display_name=display_name,
+            invite_code=token_row.get("invite_code"),
+            join_method=token_row.get("join_method") or "unknown",
+            token_hash=token_hash,
+            review_retention_days=review_retention_days,
+        )
+
+    async def claim_verification_attempt(self, verification_id: Any, expected_attempts: int) -> int | None:
+        v = self.verifications.get(str(verification_id))
+        if not v:
+            return None
+        if v["status"] not in ("pending", "verifying", "retry"):
+            return None
+        if int(v["attempts"]) != int(expected_attempts):
+            return None
+        v["attempts"] = int(v["attempts"]) + 1
+        v["updated_at"] = _now()
+        return int(v["attempts"])
 
     # ---- verifications
     async def create_verification(self, guild_id: int, discord_id: int, username: str, display_name: str, invite_code: str | None, join_method: str, token_hash: str | None, review_retention_days: int) -> dict[str, Any]:
@@ -303,6 +370,8 @@ class FakeRepo:
         v = self.verifications.get(str(verification_id))
         if not v:
             return None
+        if v.get("status") != STATUS_REVIEW or v.get("rejection_code") == "prohibited_connection":
+            return None
         v.update(
             {
                 "status": STATUS_APPROVED,
@@ -468,6 +537,14 @@ class FakeRepo:
         a = self.appeals.get(str(appeal_id))
         if not a or a["status"] != "open":
             return None
+        if approve:
+            latest = None
+            for v in self.verifications.values():
+                if v["guild_id"] == a["guild_id"] and v["discord_id"] == a["discord_id"]:
+                    if latest is None or v["created_at"] > latest["created_at"]:
+                        latest = v
+            if latest is not None and latest.get("rejection_code") == "prohibited_connection":
+                return None
         a["status"] = "approved" if approve else "denied"
         a["resolved_at"] = _now()
         a["resolved_by"] = actor_id
@@ -529,7 +606,7 @@ class FakeRepo:
 
     async def mark_role_applied(self, verification_id: Any) -> None:
         v = self.verifications.get(str(verification_id))
-        if v:
+        if v and v.get("role_applied_at") is None:
             v["role_applied_at"] = _now()
 
     async def pending_log_posts(self, limit: int = 50) -> list[dict[str, Any]]:
@@ -679,11 +756,18 @@ class FakeOAuth:
     def __init__(self) -> None:
         self.users: dict[str, DiscordUser] = {}
         self.guilds: dict[str, list[dict]] = {}
+        self.last_code_challenge: str | None = None
+        self.last_code_verifier: str | None = None
 
-    def authorize_url(self, state: str, scopes: str = "identify") -> str:
-        return f"https://discord.com/oauth2/authorize?client_id=test&state={state}&scope={scopes.replace(' ', '%20')}"
+    def authorize_url(self, state: str, scopes: str = "identify", *, code_challenge: str | None = None, code_challenge_method: str = "S256") -> str:
+        self.last_code_challenge = code_challenge
+        base = f"https://discord.com/oauth2/authorize?client_id=test&state={state}&scope={scopes.replace(' ', '%20')}"
+        if code_challenge:
+            base += f"&code_challenge={code_challenge}&code_challenge_method=S256"
+        return base
 
-    async def exchange_code(self, code: str) -> str:
+    async def exchange_code(self, code: str, code_verifier: str | None = None) -> str:
+        self.last_code_verifier = code_verifier
         if code not in self.users:
             raise Exception("bad code")
         return code

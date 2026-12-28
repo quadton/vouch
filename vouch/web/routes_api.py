@@ -56,6 +56,15 @@ async def _guild_or_404(request: Request, guild_id: int) -> dict[str, Any]:
     return guild
 
 
+def _moderator_view(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Remove internal hash fields from API responses; moderators only need
+    the coarse card and decision metadata."""
+    if not isinstance(row, dict):
+        return row
+    clean = {k: v for k, v in row.items() if k not in ("ip_hash", "subnet_hash", "fingerprint_hash", "token_hash")}
+    return clean
+
+
 def _require_api_csrf(request: Request) -> None:
     if not check_csrf(request, request.headers.get("x-csrf-token")):
         raise HTTPException(status_code=403, detail="CSRF check failed.")
@@ -85,7 +94,7 @@ async def api_queue(request: Request, guild_id: int):
     session = await _mod_session(request)
     _check_access(request, session, guild_id)
     rows = await request.app.state.repo.list_verifications(guild_id, [STATUS_REVIEW], limit=100)
-    return {"queue": [_iso(r) for r in rows]}
+    return {"queue": [_iso(_moderator_view(r)) for r in rows]}
 
 
 @router.get("/guilds/{guild_id}/settings")
@@ -142,6 +151,8 @@ async def api_approve(request: Request, guild_id: int, verification_id: str):
     verification = await repo.get_verification(verification_id)
     if not verification or int(verification["guild_id"]) != int(guild_id):
         raise HTTPException(status_code=404, detail="Verification not found.")
+    if verification.get("rejection_code") == "prohibited_connection":
+        raise HTTPException(status_code=409, detail="A confirmed unsupported network rejection cannot be overridden.")
     note = ""
     try:
         body = await request.json()
@@ -152,6 +163,8 @@ async def api_approve(request: Request, guild_id: int, verification_id: str):
     row = await repo.approve_verification(
         verification_id, actor_id=int(session["uid"]), actor_name=session.get("uname") or "", note=note
     )
+    if row is None:
+        raise HTTPException(status_code=409, detail="This verification is not in the review queue.")
     await emit_event(
         repo, guild_id, "admin.moderator_action",
         moderator_id=int(session["uid"]), moderator_name=session.get("uname") or "",
@@ -159,7 +172,7 @@ async def api_approve(request: Request, guild_id: int, verification_id: str):
         decision="approved", risk="medium", detection="api", summary="Moderator approved a held verification",
         details={"verification_id": str(verification_id), "note": note},
     )
-    return {"verification": _iso(row)}
+    return {"verification": _iso(_moderator_view(row))}
 
 
 @router.post("/guilds/{guild_id}/queue/{verification_id}/confirm-alt")
@@ -188,7 +201,7 @@ async def api_confirm_alt(request: Request, guild_id: int, verification_id: str)
         decision="alt confirmed", risk="high", detection="api", summary="Moderator confirmed an alt account",
         details={"verification_id": str(verification_id), "note": note},
     )
-    return {"verification": _iso(row)}
+    return {"verification": _iso(_moderator_view(row))}
 
 
 @router.get("/guilds/{guild_id}/audit")
@@ -226,6 +239,10 @@ async def api_appeal_decide(request: Request, guild_id: int, appeal_id: str, dec
     appeal = await repo.get_appeal(appeal_id)
     if not appeal or int(appeal["guild_id"]) != int(guild_id):
         raise HTTPException(status_code=404, detail="Appeal not found.")
+    if decision == "approve":
+        rows = [r for r in await repo.list_verifications_by_discord(int(appeal["discord_id"]), limit=10) if int(r["guild_id"]) == int(guild_id)]
+        if any(r.get("rejection_code") == "prohibited_connection" for r in rows):
+            raise HTTPException(status_code=409, detail="A confirmed unsupported network rejection cannot be overridden.")
     note = ""
     try:
         body = await request.json()
@@ -237,7 +254,7 @@ async def api_appeal_decide(request: Request, guild_id: int, appeal_id: str, dec
         appeal_id, approve=(decision == "approve"), actor_id=int(session["uid"]), actor_name=session.get("uname") or "", note=note
     )
     if row is None:
-        raise HTTPException(status_code=409, detail="Appeal was already resolved.")
+        raise HTTPException(status_code=409, detail="Appeal was already resolved or cannot be approved.")
     await emit_event(
         repo, guild_id, "admin.moderator_action",
         moderator_id=int(session["uid"]), moderator_name=session.get("uname") or "",

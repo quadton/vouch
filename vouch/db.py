@@ -54,13 +54,13 @@ class Repository:
 
     # ------------------------------------------------------------------ setup
     @classmethod
-    async def connect(cls, database_url: str) -> "Repository":
+    async def connect(cls, database_url: str, *, min_size: int = 1, max_size: int = 10) -> "Repository":
         if not database_url:
             raise RuntimeError("DATABASE_URL is not configured")
         pool = await asyncpg.create_pool(
             dsn=database_url,
-            min_size=1,
-            max_size=10,
+            min_size=max(1, int(min_size)),
+            max_size=max(1, int(max_size)),
             init=_init_connection,
             command_timeout=20,
         )
@@ -218,6 +218,107 @@ class Repository:
             since,
         )
         return int(val or 0)
+
+    # ------------------------------------------------------------- oauth state
+    async def create_oauth_state(self, state_hash: str, expires_at: dt.datetime) -> None:
+        await self.pool.execute(
+            """
+            insert into oauth_states (state_hash, expires_at)
+            values ($1, $2)
+            on conflict (state_hash) do update set expires_at = greatest(oauth_states.expires_at, excluded.expires_at), used_at = null
+            """,
+            state_hash,
+            expires_at,
+        )
+
+    async def consume_oauth_state(self, state_hash: str, now: dt.datetime) -> bool:
+        result = await self.pool.execute(
+            """
+            update oauth_states set used_at = $2
+            where state_hash = $1 and used_at is null and expires_at > $2
+            """,
+            state_hash,
+            now,
+        )
+        return result.endswith(" 1")
+
+    async def start_verification_from_token(
+        self,
+        *,
+        token_hash: str,
+        guild_id: int,
+        discord_id: int,
+        username: str,
+        display_name: str,
+        now: dt.datetime,
+        review_retention_days: int,
+    ) -> dict[str, Any] | None:
+        """Atomically consume a one-time token and create one active verification.
+
+        A per-(guild, user) advisory lock serializes concurrent starts. Earlier
+        active attempts for the same member are expired so two conflicting
+        checks cannot stay open at once.
+        """
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                token_row = await conn.fetchrow(
+                    "select * from verification_tokens where token_hash = $1 for update",
+                    token_hash,
+                )
+                if token_row is None:
+                    return None
+                if int(token_row["guild_id"]) != int(guild_id) or int(token_row["discord_id"]) != int(discord_id):
+                    return None
+                if token_row.get("used_at") is not None or token_row["expires_at"] <= now:
+                    return None
+                await conn.fetchval("select pg_advisory_xact_lock(hashtext($1)::bigint)", f"{guild_id}:{discord_id}")
+                await conn.execute(
+                    "update verification_tokens set used_at = $2 where token_hash = $1 and used_at is null",
+                    token_hash,
+                    now,
+                )
+                await conn.execute(
+                    """
+                    update verifications set status = 'expired', updated_at = $3
+                    where guild_id = $1 and discord_id = $2 and status in ('pending','verifying','retry')
+                    """,
+                    guild_id,
+                    discord_id,
+                    now,
+                )
+                row = await conn.fetchrow(
+                    """
+                    insert into verifications
+                        (guild_id, discord_id, username, display_name, invite_code, join_method,
+                         token_hash, coarse_expires_at, expires_at, created_at, updated_at)
+                    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
+                    returning *
+                    """,
+                    guild_id,
+                    discord_id,
+                    username,
+                    display_name,
+                    token_row.get("invite_code"),
+                    token_row.get("join_method") or "unknown",
+                    token_hash,
+                    now + dt.timedelta(days=review_retention_days),
+                    now + dt.timedelta(days=review_retention_days),
+                    now,
+                )
+                return dict(row) if row else None
+
+    async def claim_verification_attempt(self, verification_id: Any, expected_attempts: int) -> int | None:
+        """Atomically claim one check attempt (optimistic concurrency)."""
+        val = await self.pool.fetchval(
+            """
+            update verifications set attempts = attempts + 1, updated_at = now()
+            where id = $1 and attempts = $2 and status in ('pending','verifying','retry')
+            returning attempts
+            """,
+            _as_uuid(verification_id),
+            int(expected_attempts),
+        )
+        return int(val) if val is not None else None
 
     # ------------------------------------------------------------ verifications
     async def create_verification(
@@ -543,7 +644,8 @@ class Repository:
                     update verifications
                     set status = $2, verdict = 'review', decided_at = $3, decided_by = $4,
                         decision_note = $5, updated_at = $3, review_reason = ''
-                    where id = $1
+                    where id = $1 and status = 'review'
+                      and coalesce(rejection_code, '') <> 'prohibited_connection'
                     returning *
                     """,
                     vid,
@@ -828,6 +930,18 @@ class Repository:
                 appeal = await conn.fetchrow("select * from appeals where id = $1 for update", aid)
                 if appeal is None or appeal["status"] != "open":
                     return None
+                if approve:
+                    latest = await conn.fetchrow(
+                        """
+                        select rejection_code from verifications
+                        where guild_id = $1 and discord_id = $2
+                        order by created_at desc limit 1
+                        """,
+                        appeal["guild_id"],
+                        appeal["discord_id"],
+                    )
+                    if latest is not None and latest.get("rejection_code") == "prohibited_connection":
+                        return None
                 status = "approved" if approve else "denied"
                 row = await conn.fetchrow(
                     """
@@ -972,7 +1086,8 @@ class Repository:
 
     async def mark_role_applied(self, verification_id: Any) -> None:
         await self.pool.execute(
-            "update verifications set role_applied_at = now() where id = $1", _as_uuid(verification_id)
+            "update verifications set role_applied_at = now() where id = $1 and role_applied_at is null",
+            _as_uuid(verification_id),
         )
 
     async def pending_ban_applications(self, limit: int = 50) -> list[dict[str, Any]]:
@@ -1177,6 +1292,7 @@ class Repository:
                     now - dt.timedelta(days=1),
                 )
                 counts["tokens_deleted"] = int(r.split()[-1])
+                await conn.execute("delete from oauth_states where expires_at <= $1", now - dt.timedelta(days=1))
 
                 # 3. Review queue cards expire: clear card data and hashes
                 rows = await conn.fetch(

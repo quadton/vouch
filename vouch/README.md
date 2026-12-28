@@ -6,23 +6,25 @@ CTA Verification is a privacy-first Discord verification bot. It keeps out alt a
 - **Immediate enforcement.** A confirmed VPN, proxy or Tor connection ends verification at once: the link is invalidated, the attempt is rejected, no hashes are saved, no role is granted, no review bypass exists and the decision cannot be appealed. Provider outages and uncertain results do not trigger this rule.
 - **CTA Verification profile cards.** Black-and-silver PNG cards built with Pillow (2x supersampled). Members see their own card; moderators get a separate private view with risk information. Cards never show raw network addresses, fingerprints or provider data.
 - **Structured logging.** Verification, security and admin events are stored in `log_events` and delivered to Discord with retries, category filters, duplicate prevention and configurable retention. Logging failures never crash verification.
-- **No raw IPs, emails or raw device fingerprints are stored.** Only salted HMAC-SHA256 hashes and coarse data (country, city, ASN, network flags).
-- **No analytics, no extra admin panels, no Redis.** One FastAPI web app, one bot process, one PostgreSQL database.
-- **Free by default.** Bundled Tor and hosting ranges plus free geo lookup. An IPQualityScore key is optional.
-- **Scores every check.** Every signal adds points. The total decides pass, moderator review or block. Every weight and threshold is configurable per server. Confirmed prohibited connections override the score.
+- **No raw IPs, emails or raw device fingerprints are stored.** Only keyed HMAC-SHA256 hashes and coarse data (country, city, ASN, network flags). Rejected prohibited-connection attempts store no hashes at all.
+- **No analytics, no extra admin panels.** One FastAPI web app, one bot process, one PostgreSQL database. Redis is optional for shared rate limits; the default limiter is in memory per process.
+- **Managed local intelligence, paid providers optional.** Bundled Tor exit list and hosting/cloud ranges are validated, deduplicated, cached and refreshed with last-known-good fallback. IPQualityScore, IPinfo Plus/Max, MaxMind and IP2Proxy adapters are optional. Normal approvals require at least one privacy-capable provider (see Providers below); local data alone can confirm Tor but cannot confirm a clean connection.
+- **Scores every check.** Every signal adds points. The total decides pass, moderator review or block. Every weight and threshold is configurable per server. Confirmed prohibited connections override the score, zero weights and exemptions.
 
 ## How it works
 
 1. A member joins. The bot gives no verified role and sends no DM. The member gets a private one-time link from the **Verify** panel button or `/cta verify`.
 2. The member opens the link and signs in with Discord OAuth2 (`identify`). This proves the account owner. The link is tied to that Discord user ID and works once. The page reads the member's real network address from the request.
-3. The page builds two device signals locally and posts them once with the browser timezone: a full browser fingerprint and a stable device fingerprint (screen size without orientation, platform, hardware, canvas and WebGL signature). The server hashes the network address, the /24 (IPv4) or /64 (IPv6) subnet and both fingerprints, runs the checks, builds a profile card and deletes the raw values.
-4. The result is decided:
-   - **Confirmed VPN, proxy or Tor**: rejected immediately. The token is invalidated, no hashes are stored, no role is granted, no retry page and no moderator-review bypass. A security log event is queued.
+3. The page builds two device signals locally and posts them once with the browser timezone and fingerprint version: a full browser fingerprint and a stable device fingerprint (screen size without orientation, platform, hardware, canvas and WebGL signature). The server hashes the network address, the subnet (policy depends on network type; default /24 IPv4 or /64 IPv6), both fingerprints and an optional versioned fingerprint, runs the checks, builds a profile card and deletes the raw values.
+4. The intelligence chain runs local datasets plus any configured providers concurrently with timeouts, bounded retries, backoff, circuit breakers, caching and deduplication. Results are normalized into evidence categories. The result is decided:
+   - **Confirmed VPN, proxy or Tor** (`confirmed_prohibited`): rejected immediately. The token is invalidated, no hashes are stored, no role is granted, no retry page and no moderator-review or appeal bypass. A security log event is queued.
+   - **Provider unavailable, unknown or missing privacy fields**: follows `INTEL_FAILURE_POLICY` (default `retry` → temporary retry, no role; `review` → moderator queue; `block` → denied). An outage is never reported as confirmed VPN and never silently treated as clean. Exemptions do not skip this check.
+   - **Suspicious / probable evidence** (for example a low-confidence provider flag or a high fraud score with abuse signals): held for moderator review, not a mandatory rejection.
    - **Minimum account age not met** (when configured): rejected immediately.
-   - **Exempt member**: approved automatically (confirmed prohibited connections are still rejected).
+   - **Exempt member**: approved automatically (confirmed prohibited connections and failed intelligence checks are still enforced).
    - **0–24 pass**: the bot grants the verified role.
    - **25–54 review**: the account is held in the moderator queue.
-   - **55+ block**: blocked.
+   - **55+ block**: blocked. A block based only on weak network/name evidence is downgraded to moderator review; a shared mobile carrier IP never creates an alt match from the network alone.
 5. Moderators approve (hashes whitelisted as verified) or confirm an alt (account banned, hashes moved to the banned list, linked accounts flagged, verified role removed from flagged accounts). Appeals let real people ask for a review, except confirmed prohibited-connection rejections. Every action goes to the audit log and the structured log queue.
 
 ## Signals and default weights
@@ -61,8 +63,11 @@ vouch/
   models.py            statuses, profile card
   verify_service.py    one verification check, start to finish
   db.py                PostgreSQL repository (asyncpg, plain SQL)
-  ratelimit.py         in-memory rate limiter
-  intel/               IP providers: local fallback, optional IPQS, service chain
+  alt_detection.py     account/device/network correlation engine
+  ratelimit.py         async rate limiter (in-memory or optional Redis)
+  intel/               normalized provider chain, classification and local datasets
+    base.py, classify.py, resilience.py, iputil.py
+    local.py, ipqs.py, ipinfo.py, maxmind.py, ip2proxy.py, service.py
     data/              bundled hosting ranges, Tor exits, timezone map
   web/                 FastAPI app, routes, OAuth, templates, static files
   card.py              CTA Verification PNG profile card renderer (user and moderator views)
@@ -71,6 +76,7 @@ vouch/
   bot/bot.py           Discord gateway process (private links, grouped slash commands, role grants, bans, log delivery, cleanup)
 migrations/001_init.sql
 migrations/002_cta_upgrade.sql
+migrations/003_security_hardening.sql
 api/index.py           Vercel serverless entry
 run_web.py             local web server entry
 scripts/update_intel.py  refresh bundled Tor / hosting / timezone data
@@ -90,7 +96,7 @@ tests/                 scoring, crypto and verify-flow tests
 
 1. Create a Supabase project. Copy the PostgreSQL connection string.
 2. Set `DATABASE_URL`. Use the session/direct URL for the bot and web server. For Vercel serverless, use the pooled transaction URL.
-3. Migrations run automatically on bot start (`Repository.run_migrations`). To apply by hand, run `migrations/001_init.sql` and then `migrations/002_cta_upgrade.sql` in the Supabase SQL editor.
+3. Migrations run automatically on bot start (`Repository.run_migrations`). To apply by hand, run `migrations/001_init.sql`, `migrations/002_cta_upgrade.sql` and `migrations/003_security_hardening.sql` in the Supabase SQL editor. Migration 003 is additive only (`oauth_states` table for single-use OAuth state); it does not delete existing data.
 
 ### 3. Environment
 
@@ -102,7 +108,7 @@ Generate two independent secrets:
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-Use one for `SESSION_SECRET` and one for `HASH_PEPPER`. Keep `HASH_PEPPER` stable: changing it makes old hashes unmatchable.
+Use one for `SESSION_SECRET` and one for `HASH_PEPPER`. To rotate `HASH_PEPPER`, copy the old value to `HASH_PEPPER_PREVIOUS`, set the new value in `HASH_PEPPER`, deploy, and remove the previous value after the hash retention window. New writes use the new pepper; lookups still match old hashes while the previous value is configured.
 
 ### 4. Install and test
 
@@ -172,21 +178,37 @@ Working directory: the repo root. Set the environment variables in the Orihost p
 
 `vercel.json` and `api/index.py` are included. Import the repo in Vercel, then set these environment variables in the project settings:
 
-`DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `OAUTH_REDIRECT_URL` (your `https://.../auth/callback`), `PUBLIC_BASE_URL`, `DATABASE_URL` (pooled URL), `SESSION_SECRET`, `HASH_PEPPER`, `TRUST_PROXY_HEADERS=true`, `COOKIE_SECURE=true`, optional `IPQS_API_KEY`, optional `ENABLE_FREE_GEO_LOOKUP`, optional `SUPERADMIN_IDS`.
+`DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `OAUTH_REDIRECT_URL` (your `https://.../auth/callback`), `PUBLIC_BASE_URL`, `DATABASE_URL` (pooled URL), `SESSION_SECRET`, `HASH_PEPPER`, `TRUST_PROXY_HEADERS=true`, `TRUSTED_PROXY_CIDRS=<trusted proxy ranges>`, `COOKIE_SECURE=true`, optional `IPQS_API_KEY`, optional `IPINFO_TOKEN`, optional `MAXMIND_ACCOUNT_ID` + `MAXMIND_LICENSE_KEY`, optional `IP2PROXY_API_KEY`, optional `REDIS_URL`, optional `SUPERADMIN_IDS`.
+
+`TRUST_PROXY_HEADERS=true` is not enough: forwarding headers are trusted only from peers in `TRUSTED_PROXY_CIDRS`. Put the proxy network ranges that reach your deployment there (for Vercel, the proxy ranges for your deployment). If the list is empty or malformed, forwarded headers are ignored (fail closed).
 
 Add the Vercel callback URL to the Discord portal redirects. The verification and dashboard work on Vercel because the bot process on Orihost applies role and ban decisions from the database within about 10 seconds. **Do not try to run the bot on Vercel.**
 
-In-memory rate limits apply per serverless instance. For strict global limits, keep the web app on one process or add platform-level rate limiting.
+In-memory rate limits apply per serverless instance. Set `REDIS_URL` for shared limits across instances, or add platform-level rate limiting.
 
 ### Intel data refresh
 
-Bundled files in `vouch/intel/data/` make Vouch work without any API key. Refresh them now and then:
+Bundled files in `vouch/intel/data/` are validated snapshots of the Tor Project exit list (`check.torproject.org/torbulkexitlist`) and hosting/cloud CIDRs (curated ranges plus Amazon AWS `ip-ranges.amazonaws.com/ip-ranges.json` and Google Cloud `www.gstatic.com/ipranges/cloud.json`). Refresh them with:
 
 ```bash
 python scripts/update_intel.py
 ```
 
-`ENABLE_FREE_GEO_LOOKUP=false` turns off ip-api.com for a fully offline setup (flags still come from the bundled hosting and Tor ranges).
+Updates are validated, deduplicated, written atomically and never replace a valid dataset with a failed, empty or malformed download. Metadata (`tor.meta.json`, `hosting.meta.json`) records the last successful update. Tor data is stale after 48 hours and expired after 168 hours; hosting data is stale after 7 days and expired after 30 days. Expired datasets stop producing matches; stale data still matches with lower confidence. Set `INTEL_CACHE_DIR` for persistent last-known-good storage and `INTEL_REFRESH_ENABLED=true` for background refresh.
+
+`ENABLE_FREE_GEO_LOOKUP` (default `false`) enables the optional free ip-api.com lookup for coarse country/city/ASN and network hints. It uses plain HTTP on the free endpoint and is never treated as proof that a connection is clean; enable it only when that third-party lookup is acceptable. All decisions can run without it.
+
+### Providers and subscriptions
+
+| Provider | Env vars | Product needed | What it adds | Works without key? |
+|---|---|---|---|---|
+| Local datasets | `INTEL_CACHE_DIR`, `INTEL_REFRESH_ENABLED` | None | Tor exit list, hosting/cloud ranges, Tor rejection, hosting context | Yes |
+| IPQualityScore | `IPQS_API_KEY`, `IPQS_STRICTNESS=1`, `IPQS_ALLOW_PUBLIC_ACCESS_POINTS=true` | Proxy Detection API | VPN, active VPN, proxy, Tor, active Tor, fraud/abuse context, hosting/mobile | No |
+| IPinfo | `IPINFO_TOKEN` | **Plus or Max** (free/Lite has no privacy fields) | VPN, proxy, Tor, hosting, residential proxy (when returned), ASN/company/carrier | No |
+| MaxMind | `MAXMIND_ACCOUNT_ID`, `MAXMIND_LICENSE_KEY` | GeoIP2 Insights / Anonymous Plus web service | Anonymous VPN, public proxy, residential proxy, Tor, hosting, anonymizer confidence, ASN/ISP | No |
+| IP2Proxy | `IP2PROXY_API_KEY`, `IP2PROXY_PACKAGE=PX11` | IP2Proxy Web API package | VPN, Tor, public web proxy, residential proxy, datacenter | No |
+
+Local data alone cannot confirm a clean connection (it lacks authoritative VPN/proxy privacy fields). Without a configured privacy-capable provider, normal members are held in the safe retry state (or the configured failure policy) instead of being approved. Missing privacy fields (for example an IPinfo free token) are reported as `unsupported`/unavailable and never as clean. Confidence thresholds, timeouts, retries, circuit breakers, cache TTL and concurrency are configurable through the `INTEL_*` variables in `.env.example`. Provider HTTP contracts are covered by mocked tests; live provider responses were not tested in this repository.
 
 ## Moderator dashboard
 

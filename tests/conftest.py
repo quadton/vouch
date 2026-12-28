@@ -7,6 +7,34 @@ from tests.fakes import FakeIntel, FakeOAuth, FakeRepo
 from vouch.config import Settings
 from vouch.web.app import create_app
 
+# Starlette's test client hardcodes the ASGI peer as "testclient" (not an IP).
+# Real servers always set an IP peer. Wrap the test transport so tests exercise
+# the trusted-proxy path with a real loopback peer address.
+from starlette.testclient import _TestClientTransport
+
+_original_transport_init = _TestClientTransport.__init__
+
+
+class _LoopbackPeerMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") in ("http", "websocket") and scope.get("client"):
+            host = str(scope["client"][0])
+            if host == "testclient":
+                scope = dict(scope)
+                scope["client"] = ("127.0.0.1", 50000)
+        await self.app(scope, receive, send)
+
+
+def _wrapped_transport_init(self, app, *args, **kwargs):
+    wrapped = _LoopbackPeerMiddleware(app)
+    return _original_transport_init(self, wrapped, *args, **kwargs)
+
+
+_TestClientTransport.__init__ = _wrapped_transport_init
+
 
 def make_settings(**overrides) -> Settings:
     base = dict(
@@ -19,6 +47,7 @@ def make_settings(**overrides) -> Settings:
         session_secret="test-session-secret-please-change",
         hash_pepper="test-hash-pepper-please-change",
         trust_proxy_headers=True,
+        trusted_proxy_cidrs="127.0.0.0/8,::1",
         cookie_secure=False,
         ipqs_api_key="",
         enable_free_geo_lookup=False,

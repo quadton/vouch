@@ -123,13 +123,17 @@ async def queue_approve(request: Request, guild_id: int, verification_id: str):
     verification = await repo.get_verification(verification_id)
     if not verification or int(verification["guild_id"]) != int(guild_id):
         raise HTTPException(status_code=404, detail="Verification not found.")
+    if verification.get("rejection_code") == "prohibited_connection":
+        raise HTTPException(status_code=409, detail="A confirmed unsupported network rejection cannot be overridden.")
     note = str(form.get("note", ""))[:500]
-    await repo.approve_verification(
+    approved = await repo.approve_verification(
         verification_id,
         actor_id=int(session["uid"]),
         actor_name=session.get("uname") or "",
         note=note,
     )
+    if approved is None:
+        raise HTTPException(status_code=409, detail="This verification is not in the review queue.")
     await emit_event(
         repo, guild_id, "admin.moderator_action",
         moderator_id=int(session["uid"]), moderator_name=session.get("uname") or "",
@@ -329,14 +333,20 @@ async def appeal_decide(request: Request, guild_id: int, appeal_id: str, decisio
     appeal = await repo.get_appeal(appeal_id)
     if not appeal or int(appeal["guild_id"]) != int(guild_id):
         raise HTTPException(status_code=404, detail="Appeal not found.")
+    if decision == "approve":
+        rows = [r for r in await repo.list_verifications_by_discord(int(appeal["discord_id"]), limit=10) if int(r["guild_id"]) == int(guild_id)]
+        if any(r.get("rejection_code") == "prohibited_connection" for r in rows):
+            raise HTTPException(status_code=409, detail="A confirmed unsupported network rejection cannot be overridden.")
     note = str(form.get("note", ""))[:500]
-    await repo.resolve_appeal(
+    resolved = await repo.resolve_appeal(
         appeal_id,
         approve=(decision == "approve"),
         actor_id=int(session["uid"]),
         actor_name=session.get("uname") or "",
         note=note,
     )
+    if resolved is None:
+        raise HTTPException(status_code=409, detail="Appeal was already resolved or cannot be approved.")
     await emit_event(
         repo, guild_id, "admin.moderator_action",
         moderator_id=int(session["uid"]), moderator_name=session.get("uname") or "",

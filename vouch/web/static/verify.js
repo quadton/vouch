@@ -182,6 +182,15 @@
       var appeal = el("a", "button secondary", "Open an appeal");
       appeal.href = "/appeal?guild_id=" + encodeURIComponent(guildId);
       box.appendChild(appeal);
+    } else if (status === "retry") {
+      box.appendChild(el("p", "eyebrow", "Temporarily unavailable"));
+      box.appendChild(el("h1", "", "The network check did not finish"));
+      box.appendChild(el("p", "", data.message || "The network check could not finish. Wait a moment and try again. No verified role was granted."));
+      var retryBtn = el("button", "button", "Try again");
+      retryBtn.type = "button";
+      retryBtn.addEventListener("click", function () { runCheck(); });
+      box.appendChild(retryBtn);
+      box.appendChild(el("p", "muted small", "You were not accused of anything. The check simply needs another try."));
     } else if (reason === "prohibited_connection" || reason === "account_age") {
       // Final decision: no retry button and no appeal shortcut.
       box.appendChild(el("p", "eyebrow", "Verification ended"));
@@ -229,7 +238,7 @@
       var response = await fetch(api, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-        body: JSON.stringify({ fingerprint: fingerprint, device_fingerprint: deviceFingerprint, timezone: browserTimezone() }),
+        body: JSON.stringify({ fingerprint: fingerprint, device_fingerprint: deviceFingerprint, timezone: browserTimezone(), fingerprint_version: "2" }),
         credentials: "same-origin"
       });
       var data = await response.json().catch(function () { return {}; });

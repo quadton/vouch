@@ -69,6 +69,27 @@ def ip_hashes(pepper: str, raw_ip: str) -> tuple[str, str]:
     return exact, subnet
 
 
+def ip_hashes_with_policy(
+    pepper: str,
+    raw_ip: str,
+    prefix_v4: int | None = 24,
+    prefix_v6: int | None = 64,
+) -> tuple[str, str]:
+    """Return (exact IP hash, subnet hash) using configurable prefix rules.
+
+    A disabled family (prefix None) returns an empty subnet hash, so the
+    address is never matched through a shared network range.
+    """
+    ip_text = normalize_ip(raw_ip)
+    exact = hmac_hash(pepper, ip_text, "ip")
+    ip = ipaddress.ip_address(ip_text)
+    prefix = prefix_v4 if ip.version == 4 else prefix_v6
+    if prefix is None:
+        return exact, ""
+    network = ipaddress.ip_network(f"{ip}/{prefix}", strict=False)
+    return exact, hmac_hash(pepper, str(network), "subnet")
+
+
 def fingerprint_hash(pepper: str, fingerprint: str) -> str:
     """Hash a browser fingerprint string."""
     return hmac_hash(pepper, fingerprint.strip(), "fingerprint")
@@ -79,13 +100,36 @@ def device_fingerprint_hash(pepper: str, fingerprint: str) -> str:
     return hmac_hash(pepper, fingerprint.strip(), "device-fingerprint")
 
 
+def versioned_fingerprint_hash(pepper: str, fingerprint: str, version: str = "v2") -> str:
+    """Hash a browser fingerprint with an explicit algorithm version.
+
+    Existing hashes stay valid: new versions use a new domain-separated
+    purpose, so old and new hashes never collide and lookups can match both
+    during a migration window.
+    """
+    clean_version = "".join(ch for ch in str(version or "v2") if ch.isalnum() or ch in ("-", "_", "."))[:16]
+    purpose = f"fingerprint:{clean_version or 'v2'}"
+    return hmac_hash(pepper, fingerprint.strip(), purpose)
+
+
 def token_hash(session_secret: str, token: str) -> str:
     """Hash a one-time verification token for storage/lookup."""
     return hmac.new(_derive(session_secret, "token-lookup"), token.encode(), hashlib.sha256).hexdigest()
 
 
+def state_hash(session_secret: str, state: str) -> str:
+    """Hash an OAuth state value for single-use server-side storage."""
+    return hmac.new(_derive(session_secret, "oauth-state-store"), state.encode(), hashlib.sha256).hexdigest()
+
+
 def new_token(nbytes: int = 32) -> str:
     return secrets.token_urlsafe(nbytes)
+
+
+def pkce_challenge(verifier: str) -> str:
+    """S256 PKCE code challenge (RFC 7636)."""
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return _b64e(digest)
 
 
 # --------------------------------------------------------------------------
