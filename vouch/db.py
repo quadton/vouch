@@ -1099,7 +1099,7 @@ class Repository:
     async def pending_log_events(self, limit: int = 50) -> list[dict[str, Any]]:
         rows = await self.pool.fetch(
             """
-            select e.*, g.log_channel_id, g.log_categories, g.name as guild_name
+                            select e.*, g.log_channel_id, g.log_categories, g.security_settings, g.name as guild_name
             from log_events e join guilds g on g.id = e.guild_id
             where e.delivered_at is null and e.next_attempt_at <= now()
               and e.attempts < e.max_attempts

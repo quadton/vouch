@@ -18,6 +18,8 @@ CATEGORY_VERIFICATION = "verification"
 CATEGORY_SECURITY = "security"
 CATEGORY_ADMIN = "admin"
 CATEGORIES = (CATEGORY_VERIFICATION, CATEGORY_SECURITY, CATEGORY_ADMIN)
+ALT_ALERT_EVENTS = frozenset({"security.alt_detected"})
+ALT_ALERT_MAX_ROLES = 4
 
 EVENT_CATALOG: dict[str, dict[str, Any]] = {
     "verification.started": {"category": "verification", "title": "Verification started", "color": 0x8A94A6, "icon": "🛡️"},
@@ -34,6 +36,7 @@ EVENT_CATALOG: dict[str, dict[str, Any]] = {
     "security.account_age_restriction": {"category": "security", "title": "Account-age restriction triggered", "color": 0xF97316, "icon": "🎂"},
     "security.duplicate_account": {"category": "security", "title": "Duplicate account detected", "color": 0xEF4444, "icon": "👥"},
     "security.device_match": {"category": "security", "title": "Device match detected", "color": 0xF59E0B, "icon": "💻"},
+    "security.alt_detected": {"category": "security", "title": "Alt account detected", "color": 0xF59E0B, "icon": "👥"},
     "security.repeated_attempts": {"category": "security", "title": "Repeated verification attempts", "color": 0xF59E0B, "icon": "🔁"},
     "security.potential_abuse": {"category": "security", "title": "Potential verification abuse", "color": 0xEF4444, "icon": "🚨"},
     "admin.config_changed": {"category": "admin", "title": "Configuration changed", "color": 0x8B5CF6, "icon": "⚙️"},
@@ -64,6 +67,29 @@ def _scrub(value: Any, depth: int = 0) -> Any:
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value[:500] if isinstance(value, str) else value
     return str(value)[:200]
+
+
+def is_alt_alert(event_type: Any) -> bool:
+    """True for events that notify the configured moderator roles."""
+    return str(event_type or "") in ALT_ALERT_EVENTS
+
+
+def alt_alert_role_ids(security_settings: Any) -> list[int]:
+    """Return up to four role IDs from the guild security settings."""
+    if not isinstance(security_settings, dict):
+        return []
+    raw = security_settings.get("alt_alert_role_ids")
+    if not isinstance(raw, (list, tuple)):
+        return []
+    ids: list[int] = []
+    for value in raw:
+        try:
+            role_id = int(value)
+        except (TypeError, ValueError):
+            continue
+        if role_id > 0 and role_id not in ids:
+            ids.append(role_id)
+    return ids[:ALT_ALERT_MAX_ROLES]
 
 
 def default_log_categories() -> dict[str, bool]:

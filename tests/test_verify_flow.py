@@ -577,6 +577,10 @@ async def test_alt_with_rotated_ipv6_and_same_device_is_caught(client, settings,
     assert data["status"] == "review"
     fired = {c["key"] for c in data["checks"]}
     assert {"subnet_match_verified", "fingerprint_match_verified"} <= fired
+    # One alt alert event is queued so the bot can ping the configured roles.
+    alerts = [e for e in repo.log_events if e["event_type"] == "security.alt_detected" and e["payload"].get("user_id") == alt_id]
+    assert len(alerts) == 1
+    assert alerts[0]["payload"]["details"]["matches"] == ["shared device", "shared network range"]
     # Both the legacy and the stable device hashes are stored, as hashes only.
     stored = [h for h in repo.hashes if h["discord_id"] == main_id and h["kind"] == "fingerprint"]
     assert len(stored) == 2

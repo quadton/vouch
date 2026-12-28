@@ -592,6 +592,7 @@ class FakeRepo:
                 row = copy.deepcopy(e)
                 row["log_channel_id"] = g.get("log_channel_id")
                 row["log_categories"] = copy.deepcopy(g.get("log_categories") or {})
+                row["security_settings"] = copy.deepcopy(g.get("security_settings") or {})
                 row["guild_name"] = g.get("name", "")
                 out.append(row)
         return out[:limit]

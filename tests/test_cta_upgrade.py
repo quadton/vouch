@@ -31,6 +31,7 @@ from vouch.bot.bot import (
     vouch_help,
     vouch_logging_categories,
     vouch_logging_test,
+    vouch_logs_config,
     vouch_profile_status,
     vouch_security_age,
     vouch_verify,
@@ -51,7 +52,7 @@ UTC = dt.timezone.utc
 def test_command_hierarchy_is_grouped_and_small():
     assert vouch_group.name == "cta"
     top = {c.name for c in vouch_group.commands}
-    assert {"verification", "security", "logging", "config", "profile", "verify", "help"} <= top
+    assert {"verification", "security", "logging", "logs", "config", "profile", "verify", "help"} <= top
     # No flood of top-level commands.
     assert len(top) <= 10
     groups = {}
@@ -61,6 +62,7 @@ def test_command_hierarchy_is_grouped_and_small():
     assert {"setup", "panel", "link", "requirements", "stats", "attempts", "test"} <= groups["verification"]
     assert {"overview", "age", "detection", "events", "blocklist", "block-add", "block-remove", "exempt-list", "exempt-add", "exempt-remove"} <= groups["security"]
     assert {"channel", "categories", "retention", "test", "events"} <= groups["logging"]
+    assert groups["logs"] == {"config"}
     assert {"view", "set", "reset", "export", "import", "history"} <= groups["config"]
     assert {"view", "status", "history", "inspect"} <= groups["profile"]
 
@@ -89,6 +91,7 @@ def test_admin_commands_require_manage_guild_permission():
         bot_module.vouch_logging_retention,
         bot_module.vouch_logging_test,
         bot_module.vouch_logging_events,
+        bot_module.vouch_logs_config,
         bot_module.vouch_config_view,
         bot_module.vouch_config_set,
         bot_module.vouch_config_reset,
@@ -398,6 +401,62 @@ async def test_bot_log_delivery_retry_and_category_filter(settings, repo):
     assert row["delivered_at"] is None
     assert row["attempts"] == 1
     assert row["last_error"]
+
+
+async def test_logs_config_saves_roles_and_alt_alert_pings_them(settings, repo):
+    await repo.ensure_guild(100, "Guild")
+    await repo.update_guild(100, {"verified_role_id": 7, "log_channel_id": 55})
+    guild = make_guild(100)
+    roles = {11 + i: SimpleNamespace(id=11 + i, mention=f"<@&{11 + i}>") for i in range(5)}
+    guild.get_role = lambda rid: roles.get(rid)
+    moderator = make_member(1, manage_guild=True)
+    client = SimpleNamespace(settings=settings, repo=repo)
+
+    interaction = make_interaction(guild, moderator, client=client)
+    await vouch_logs_config.callback(interaction, roles[11], roles[12], roles[13], roles[14])
+    saved = (await repo.get_guild(100))["security_settings"]
+    assert saved["alt_alert_role_ids"] == [11, 12, 13, 14]
+    assert interaction.response.send_message.await_args.kwargs["ephemeral"] is True
+    assert any(a["action"] == "settings.alt_alert_roles_updated" for a in repo.audit)
+
+    # More than four roles keeps only four.
+    interaction_extra = make_interaction(guild, moderator, client=client)
+    guild.get_role = lambda rid: roles.get(rid, SimpleNamespace(id=rid, mention=f"<@&{rid}>", position=1))
+    await vouch_logs_config.callback(interaction_extra, roles[11], roles[12], roles[13], roles[14], clear=False)
+    assert (await repo.get_guild(100))["security_settings"]["alt_alert_role_ids"] == [11, 12, 13, 14]
+
+    # Clear removes all ping roles.
+    interaction_clear = make_interaction(guild, moderator, client=client)
+    await vouch_logs_config.callback(interaction_clear, None, None, None, None, clear=True)
+    assert (await repo.get_guild(100))["security_settings"]["alt_alert_role_ids"] == []
+
+    # Alt alert delivery pings the configured roles.
+    await repo.update_guild(100, {"security_settings": {"alt_alert_role_ids": [11, 12]}})
+    await emit_event(repo, 100, "security.alt_detected", dedupe_key="alt1", user_id=42, username="alt", decision="held for review")
+    bot = bot_module.VouchBot(settings, repo)
+
+    sent_channel = MagicMock(spec=discord.TextChannel)
+    sent_channel.id = 55
+    sent_channel.send = AsyncMock()
+    guild_mock = MagicMock()
+    guild_mock.get_channel = MagicMock(return_value=sent_channel)
+    guild_mock.get_role = MagicMock(side_effect=lambda rid: SimpleNamespace(id=rid, mention=f"<@&{rid}>") if rid in (11, 12) else None)
+    bot.get_guild = MagicMock(return_value=guild_mock)
+
+    await bot.deliver_log_events()
+    kwargs = sent_channel.send.await_args.kwargs
+    assert "<@&11> <@&12>" in kwargs["content"]
+    assert [r.id for r in kwargs["allowed_mentions"].roles] == [11, 12]
+    assert "Alt account detected" in kwargs["embed"].title
+
+    # Other events are delivered without a role ping.
+    repo.log_events.clear()
+    await emit_event(repo, 100, "verification.completed", dedupe_key="ok1", user_id=43, username="ok")
+    sent_channel.send.reset_mock()
+    await bot.deliver_log_events()
+    kwargs2 = sent_channel.send.await_args.kwargs
+    assert kwargs2["content"] is None
+    assert not kwargs2["allowed_mentions"].roles
 
 
 async def test_logging_commands_update_settings(settings, repo):

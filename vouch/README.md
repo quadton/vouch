@@ -137,6 +137,7 @@ Commands are grouped under `/cta`. `/cta help` lists everything in Discord. The 
 | `/cta verification` | `setup`, `panel`, `link`, `requirements`, `stats`, `attempts`, `test` |
 | `/cta security` | `overview`, `age`, `detection`, `events`, `blocklist`, `block-add`, `block-remove`, `exempt-list`, `exempt-add`, `exempt-remove` |
 | `/cta logging` | `channel`, `categories`, `retention`, `test`, `events` |
+| `/cta logs` | `config` (up to four roles to ping when an alt is detected) |
 | `/cta config` | `view`, `set`, `reset`, `export`, `import`, `history` |
 | `/cta profile` | `view`, `status`, `history`, `inspect` |
 
@@ -200,6 +201,8 @@ Events are written to `log_events` (deduplicated by key) and delivered by the bo
 - **Verification events:** started, completed, rejected, expired, retried, failed.
 - **Security events:** VPN, proxy, Tor, suspicious hosting, suspicious account, account-age restriction, duplicate account, device match, repeated attempts, potential abuse.
 - **Admin events:** configuration changed, panel created, roles changed, logging changed, security settings changed, moderator action, exemption created or removed.
+
+When an alt is detected or a verification is not approved, the bot posts a `security.alt_detected` event and pings the roles chosen with `/cta logs config <role1> [role2] [role3] [role4]` (maximum four roles). Use `/cta logs config clear:true` to remove all ping roles. Role pings only work in the configured log channel.
 
 Delivery retries with increasing delay (15s, 30s, 60s, ... up to 5 attempts). A disabled category is marked delivered without sending. A missing channel or Discord error never affects verification. Retention is set per server with `/cta logging retention` (default 30 days). Logging configuration is in `migrations/002_cta_upgrade.sql` and applies automatically on bot start.
 

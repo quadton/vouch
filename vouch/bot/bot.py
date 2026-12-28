@@ -37,11 +37,14 @@ from vouch.config import Settings, get_settings
 from vouch.crypto import new_token, token_hash
 from vouch.db import Repository
 from vouch.logging_system import (
+    ALT_ALERT_MAX_ROLES,
     CATEGORY_ADMIN,
     CATEGORY_SECURITY,
     CATEGORY_VERIFICATION,
+    alt_alert_role_ids,
     build_log_embed,
     emit_event,
+    is_alt_alert,
     normalize_log_categories,
 )
 from vouch.models import (
@@ -536,7 +539,19 @@ class VouchBot(commands.Bot):
                     delay = min(300, 15 * (2 ** int(row.get("attempts") or 0)))
                     await self.repo.mark_log_event_retry(row["id"], "Log channel is not available", delay)
                     continue
-                await channel.send(embed=build_log_embed(row))
+                content = None
+                allowed_mentions = discord.AllowedMentions.none()
+                if is_alt_alert(row.get("event_type")) and guild is not None:
+                    default_role = getattr(guild, "default_role", None)
+                    roles = []
+                    for role_id in alt_alert_role_ids(row.get("security_settings")):
+                        role = guild.get_role(role_id)
+                        if role is not None and role != default_role and role not in roles:
+                            roles.append(role)
+                    if roles:
+                        content = " ".join(role.mention for role in roles)
+                        allowed_mentions = discord.AllowedMentions(roles=roles, users=False, everyone=False)
+                await channel.send(content=content, embed=build_log_embed(row), allowed_mentions=allowed_mentions)
                 await self.repo.mark_log_event_delivered(row["id"], channel.id)
             except Exception as exc:
                 delay = min(300, 15 * (2 ** int(row.get("attempts") or 0)))
@@ -568,6 +583,7 @@ vouch_group = app_commands.Group(name="cta", description="CTA Verification contr
 verification_group = app_commands.Group(name="verification", description="Verification setup, panels and statistics", parent=vouch_group)
 security_group = app_commands.Group(name="security", description="Security rules, blocked users and exemptions", parent=vouch_group)
 logging_group = app_commands.Group(name="logging", description="Event logging channels, categories and retention", parent=vouch_group)
+logs_group = app_commands.Group(name="logs", description="Ping roles in the log channel when an alt is detected", parent=vouch_group)
 config_group = app_commands.Group(name="config", description="Server configuration, import, export and history", parent=vouch_group)
 profile_group = app_commands.Group(name="profile", description="Profile cards and verification history", parent=vouch_group)
 
@@ -1200,6 +1216,62 @@ async def vouch_logging_channel(interaction: discord.Interaction, channel: disco
     await interaction.response.send_message(f"{BRAND}: log channel set to {channel.mention}.", ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
+@logs_group.command(name="config", description="Choose up to four roles to ping when an alt is detected")
+@app_commands.describe(
+    role1="First role to ping when an alt is detected",
+    role2="Optional second role",
+    role3="Optional third role",
+    role4="Optional fourth role",
+    clear="Set to true to remove all ping roles",
+)
+@app_commands.default_permissions(manage_guild=True)
+async def vouch_logs_config(
+    interaction: discord.Interaction,
+    role1: discord.Role | None = None,
+    role2: discord.Role | None = None,
+    role3: discord.Role | None = None,
+    role4: discord.Role | None = None,
+    clear: bool = False,
+):
+    guild = await _require_manage(interaction)
+    if guild is None:
+        return
+    bot, row = await _guild_configured(interaction, guild)
+    if bot is None or row is None:
+        return
+    security_settings = dict(row.get("security_settings") or {})
+    current = alt_alert_role_ids(security_settings)
+    given = [role for role in (role1, role2, role3, role4) if role is not None]
+    if clear:
+        role_ids: list[int] = []
+    elif given:
+        role_ids = []
+        for role in given:
+            if int(role.id) not in role_ids:
+                role_ids.append(int(role.id))
+        role_ids = role_ids[:ALT_ALERT_MAX_ROLES]
+    else:
+        current_text = ", ".join(f"<@&{rid}>" for rid in current) if current else "none"
+        await interaction.response.send_message(
+            f"{BRAND}: alt alert roles — {current_text}. Use `/cta logs config` with roles to change them.",
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        return
+    security_settings["alt_alert_role_ids"] = role_ids
+    await bot.repo.update_guild(guild.id, {"security_settings": security_settings})
+    await _audit(
+        bot, guild, interaction.user, "settings.alt_alert_roles_updated",
+        event_type="admin.logging_changed", details={"alt_alert_role_ids": role_ids},
+    )
+    role_text = ", ".join(f"<@&{rid}>" for rid in role_ids) if role_ids else "none"
+    await interaction.response.send_message(
+        f"{BRAND}: alt alerts in the log channel will ping {role_text}.",
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
 @logging_group.command(name="categories", description="Turn log event categories on or off")
 @app_commands.describe(verification="Log verification events", security="Log security events", admin="Log administrative events")
 @app_commands.default_permissions(manage_guild=True)
@@ -1333,6 +1405,8 @@ async def vouch_config_view(interaction: discord.Interaction):
     embed.add_field(name="Review / block", value=f"{row.get('review_threshold')} / {row.get('block_threshold')} points", inline=True)
     embed.add_field(name="Minimum account age", value=f"{row.get('min_account_age_days', 0)} days", inline=True)
     embed.add_field(name="Log categories", value=", ".join(f"{k}:{'on' if v else 'off'}" for k, v in cats.items()), inline=True)
+    alert_roles = alt_alert_role_ids(row.get("security_settings"))
+    embed.add_field(name="Alt alert roles", value=", ".join(f"<@&{rid}>" for rid in alert_roles) if alert_roles else "Not set", inline=True)
     embed.add_field(name="Retention", value=f"hashes {row.get('hash_retention_days')}d · cards {row.get('review_retention_days')}d · logs {row.get('log_retention_days', 30)}d", inline=True)
     embed.add_field(name="Custom weights", value=str(custom_weights) if custom_weights else "Defaults", inline=False)
     embed.set_footer(text="Immediate rejection for confirmed VPN, proxy and Tor connections is always on.")
@@ -1429,6 +1503,7 @@ def _export_config(row: dict[str, Any]) -> dict[str, Any]:
         "review_retention_days": row.get("review_retention_days"),
         "log_retention_days": row.get("log_retention_days", 30),
         "log_categories": normalize_log_categories(row.get("log_categories")),
+        "alt_alert_role_ids": alt_alert_role_ids(row.get("security_settings")),
         "weights": merged_weights(row.get("weights")),
     }
 
@@ -1499,6 +1574,15 @@ async def vouch_config_import(interaction: discord.Interaction, file: discord.At
         return
     if isinstance(payload.get("log_categories"), dict):
         fields["log_categories"] = normalize_log_categories(payload["log_categories"])
+    if "alt_alert_role_ids" in payload:
+        raw_roles = payload.get("alt_alert_role_ids")
+        if isinstance(raw_roles, list) and all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in raw_roles) and len(raw_roles) <= ALT_ALERT_MAX_ROLES:
+            security_settings = dict(row.get("security_settings") or {})
+            security_settings["alt_alert_role_ids"] = list(dict.fromkeys(raw_roles))
+            fields["security_settings"] = security_settings
+        else:
+            await _error(interaction, "Invalid value for `alt_alert_role_ids`. Import cancelled; nothing changed.")
+            return
     if isinstance(payload.get("weights"), dict):
         weights = {}
         for key, default in DEFAULT_WEIGHTS.items():
@@ -1766,7 +1850,7 @@ async def vouch_help(interaction: discord.Interaction):
     )
     embed.add_field(
         name="Logging and configuration",
-        value="`/cta logging channel | categories | retention | test | events`\n`/cta config view | set | reset | export | import | history`",
+        value="`/cta logging channel | categories | retention | test | events`\n`/cta logs config` — roles to ping when an alt is detected\n`/cta config view | set | reset | export | import | history`",
         inline=False,
     )
     embed.set_footer(text="Administrator commands need Manage Server. Private replies are visible only to you.")

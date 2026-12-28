@@ -564,6 +564,30 @@ async def perform_check(
             dedupe_key=f"{dedupe_base}:subnet",
             detection="network_range_match", **base_kwargs,
         )
+    # One alert per attempt when an alt is caught or the verification is not
+    # approved. The bot pings the roles chosen with /cta logs config for these.
+    alt_matches: set[str] = set()
+    for key, label in (
+        (IP_MATCH_BANNED, "shared network"),
+        (IP_MATCH_VERIFIED, "shared network"),
+        (IP_MATCH_PENDING, "shared network"),
+        (SUBNET_MATCH_BANNED, "shared network range"),
+        (SUBNET_MATCH_VERIFIED, "shared network range"),
+        (FINGERPRINT_MATCH_BANNED, "shared device"),
+        (FINGERPRINT_MATCH_VERIFIED, "shared device"),
+        (FINGERPRINT_MATCH_PENDING, "shared device"),
+        (NAME_SIMILARITY_BANNED, "similar name"),
+    ):
+        if key in fired_keys:
+            alt_matches.add(label)
+    if status != STATUS_APPROVED or alt_matches:
+        await emit_event(
+            repo, guild_id, "security.alt_detected",
+            dedupe_key=f"{dedupe_base}:alt",
+            detection="alt_match" if alt_matches else (rejection_code or status),
+            details={"status": status, "matches": sorted(alt_matches)},
+            **base_kwargs,
+        )
     if attempts >= 3:
         await emit_event(
             repo, guild_id, "security.repeated_attempts",
