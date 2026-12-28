@@ -259,6 +259,59 @@ async def test_high_fraud_score_only_is_review_not_vpn_rejection():
     assert await repo.pending_role_grants() == []
 
 
+async def test_local_only_deployment_approves_instead_of_retry():
+    provider = LocalProvider(enable_free_geo=False)
+    app, repo, oauth, settings = make_flow(intel_obj=IntelService([provider]))
+    client, csrf = await begin(app, repo, oauth, settings, raw="local-only-token")
+    data = run_check(client, csrf, PUBLIC_IP, fp="local-only-fp").json()
+    assert data["status"] == "approved", data
+    assert data["reason_code"] == "approved"
+    row = await repo.get_verification(data["verification_id"])
+    assert row["status"] == "approved"
+    assert [g["discord_id"] for g in await repo.pending_role_grants()] == [OLD_ID]
+
+
+async def test_unsupported_privacy_plan_falls_back_to_local_only():
+    from vouch.intel.base import STATUS_UNSUPPORTED
+
+    unsupported = ProviderResult(
+        provider="ipinfo", dataset_family="ipinfo", status=STATUS_UNSUPPORTED,
+        error="privacy fields not included", privacy_available=False,
+    )
+    intel_obj = IntelService([
+        LocalProvider(enable_free_geo=False),
+        StaticProvider(unsupported, family="ipinfo"),
+    ])
+    app, repo, oauth, settings = make_flow(intel_obj=intel_obj)
+    client, csrf = await begin(app, repo, oauth, settings, raw="unsupported-plan-token")
+    data = run_check(client, csrf, PUBLIC_IP, fp="unsupported-plan-fp").json()
+    assert data["status"] == "approved", data
+    assert data["reason_code"] == "approved"
+
+
+async def test_unsupported_plan_with_outage_still_retries():
+    from vouch.intel.base import STATUS_UNSUPPORTED
+
+    unsupported = ProviderResult(
+        provider="ipinfo", dataset_family="ipinfo", status=STATUS_UNSUPPORTED,
+        error="privacy fields not included", privacy_available=False,
+    )
+    unavailable = ProviderResult(
+        provider="ipqs", dataset_family="ipqs", status=STATUS_UNAVAILABLE,
+        error="timeout", privacy_available=True,
+    )
+    intel_obj = IntelService([
+        LocalProvider(enable_free_geo=False),
+        StaticProvider(unsupported, family="ipinfo"),
+        StaticProvider(unavailable, family="ipqs"),
+    ])
+    app, repo, oauth, settings = make_flow(intel_obj=intel_obj)
+    client, csrf = await begin(app, repo, oauth, settings, raw="mixed-plan-token")
+    data = run_check(client, csrf, PUBLIC_IP, fp="mixed-plan-fp").json()
+    assert data["status"] == "retry", data
+    assert data["reason_code"] == "intel_unavailable"
+
+
 async def test_local_tor_dataset_full_flow_rejects_without_hashes(tmp_path):
     lines = ["8.8.8.8"]
     for i in range(600):

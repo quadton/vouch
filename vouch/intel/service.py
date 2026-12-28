@@ -10,10 +10,13 @@ from .base import (
     IPProvider,
     ProviderResult,
     STATE_INVALID_INPUT,
+    STATE_UNAVAILABLE,
     STATE_UNKNOWN,
+    STATUS_DISABLED,
     STATUS_INVALID_INPUT,
     STATUS_OK,
     STATUS_UNAVAILABLE,
+    STATUS_UNSUPPORTED,
     utc_now,
 )
 from .classify import assessment_summary, classify_results
@@ -153,11 +156,38 @@ class IntelService:
         results = await asyncio.gather(
             *(self._provider_result(provider, canonical, ctx) for provider in providers)
         )
-        return classify_results(
+        assessment = classify_results(
             list(results),
             confirmed_min_confidence=self.confirmed_min_confidence,
             probable_min_confidence=self.probable_min_confidence,
         )
+        # Only local datasets were used (no privacy-capable provider is
+        # configured, or every configured privacy provider reports a plan
+        # without privacy fields). This is a configuration state, not an
+        # outage: continue the check with local flags instead of retrying
+        # forever. A configured provider that fails transiently still follows
+        # the outage policy.
+        if assessment.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+            privacy_results = [
+                result
+                for provider, result in zip(providers, results)
+                if not isinstance(provider, LocalProvider)
+                and bool(getattr(provider, "supports_privacy", True))
+            ]
+            if not privacy_results:
+                assessment.local_only = True
+                assessment.notes.append(
+                    "no privacy-capable provider configured; local datasets only"
+                )
+            elif all(
+                result.status in (STATUS_UNSUPPORTED, STATUS_DISABLED)
+                for result in privacy_results
+            ):
+                assessment.local_only = True
+                assessment.notes.append(
+                    "configured privacy provider plan has no privacy fields; local datasets only"
+                )
+        return assessment
 
     async def lookup(
         self, ip: str, *, context: dict[str, Any] | None = None

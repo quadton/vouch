@@ -39,6 +39,6 @@ The verify page, moderator dashboard and JSON API can run as a Vercel Python ser
 - The serverless function includes templates, static files, bundled intel data and migrations through `includeFiles` in `vercel.json`.
 - `asyncio` connection pools are per instance; the pooled Supabase URL handles the connection count. If you see connection limits, lower traffic or move the web app to a single process.
 - Rate limits are in memory per instance unless `REDIS_URL` is set. For strict global limits, use Redis or add Vercel WAF / edge rate limiting.
-- Without a privacy-capable provider (IPQS, IPinfo Plus/Max, MaxMind or IP2Proxy), normal members are held in the safe retry state (or `INTEL_FAILURE_POLICY`). Local datasets alone confirm Tor and hosting context but cannot confirm a clean connection.
+- Without a privacy-capable provider (IPQS, IPinfo Plus/Max, MaxMind or IP2Proxy), or with only an IPinfo free plan (no privacy fields), the check runs in local-only mode using bundled Tor/hosting ranges. It does not stay in retry. VPN/proxy detection from a provider is then unavailable. A configured provider that fails transiently follows `INTEL_FAILURE_POLICY` (default `retry`).
 - `TRUST_PROXY_HEADERS=true` is not safe on its own: set `TRUSTED_PROXY_CIDRS` to the Vercel proxy ranges that reach the deployment. Forwarding headers from other peers are ignored.
 - Custom domains: update `OAUTH_REDIRECT_URL`, `PUBLIC_BASE_URL` and the Discord redirect entry together.

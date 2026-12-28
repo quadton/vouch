@@ -238,6 +238,10 @@ class Assessment:
     provider_disagreement: bool = False
     independent_families: list[str] = field(default_factory=list)
     risk_score: float | None = None
+    # True when no privacy-capable provider is configured (or every configured
+    # one reports an unsupported plan), so only local datasets were used. The
+    # check then continues with local flags instead of a permanent retry state.
+    local_only: bool = False
     notes: list[str] = field(default_factory=list)
 
     @property

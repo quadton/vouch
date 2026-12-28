@@ -337,7 +337,13 @@ async def perform_check(
     if assessment.state != STATE_CONFIRMED_PROHIBITED:
         flags -= PROHIBITED_CONNECTION_FLAGS
     confirmed_prohibited = sorted(flags & PROHIBITED_CONNECTION_FLAGS)
-    intel_pending = assessment.state in _INTEL_PENDING_STATES
+    # Local-only assessments (no privacy provider configured, or an
+    # unsupported plan) are not an outage. They continue with local flags,
+    # the same way the app worked before paid providers were added.
+    intel_pending = (
+        assessment.state in _INTEL_PENDING_STATES
+        and not bool(getattr(assessment, "local_only", False))
+    )
     intel_invalid = raw_ip_error or assessment.state == STATE_INVALID_INPUT
 
     # Network type context for subnet policy and alt matching.
