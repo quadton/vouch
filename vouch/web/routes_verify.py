@@ -372,6 +372,7 @@ async def api_verify_check(request: Request, body: CheckRequest):
     # Idempotent: once decided, return the stored result instead of re-running.
     if status in (STATUS_APPROVED, STATUS_REVIEW, STATUS_BLOCKED, STATUS_BANNED):
         from ..models import ProfileCard
+        from ..verify_service import public_review_explanation
 
         card = ProfileCard.from_dict(verification.get("card") or {}).to_dict()
         rejection_code = verification.get("rejection_code") or card.get("rejection_code") or ""
@@ -393,6 +394,14 @@ async def api_verify_check(request: Request, body: CheckRequest):
                 "retryable": False,
                 "reason_code": reason_code,
                 "message": USER_MESSAGES.get(reason_code, USER_MESSAGES["blocked"]),
+                "review_reason": (
+                    public_review_explanation(
+                        str(verification.get("review_reason") or card.get("review_reason") or ""),
+                        str(verification.get("alt_decision") or card.get("alt_decision") or ""),
+                    )
+                    if status == STATUS_REVIEW
+                    else ""
+                ),
                 "enforced": bool(verification.get("enforced") or card.get("enforced")),
                 "checks": [
                     {"key": s.get("key"), "label": s.get("label"), "points": s.get("points")}

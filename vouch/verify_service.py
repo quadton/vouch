@@ -152,6 +152,7 @@ class CheckOutcome:
     retryable: bool
     reason_code: str = ""
     message: str = ""
+    review_reason: str = ""
 
     def public_payload(self) -> dict[str, Any]:
         """What the browser is allowed to see. Never contains hashes or raw values."""
@@ -165,6 +166,7 @@ class CheckOutcome:
             "retryable": bool(self.retryable),
             "reason_code": self.reason_code,
             "message": self.message or USER_MESSAGES.get(self.reason_code, USER_MESSAGES["blocked"]),
+            "review_reason": self.review_reason,
             "enforced": bool(card.get("enforced")),
             "checks": [
                 {"key": s["key"], "label": s["label"], "points": s["points"]}
@@ -258,6 +260,48 @@ async def _assess_intelligence(
             privacy_available=True,
         )
     ])
+
+
+def public_review_explanation(review_reason: str, alt_decision: str = "") -> str:
+    """Return a safe member-facing reason for a review hold.
+
+    The weighted score and the anti-alt correlation engine are separate. A
+    clean score can still be held for review, so the result page must say why
+    without exposing linked account IDs or raw signals.
+    """
+    reason = (review_reason or "").strip().lower()
+    decision = (alt_decision or "").strip().upper()
+    if "conflicting" in reason or "uncertain" in reason:
+        return (
+            "Some browser signals were unclear or did not agree. "
+            "A moderator will check this account before it is approved."
+        )
+    if "network intelligence" in reason:
+        return "The connection type needs a manual check. A moderator will decide."
+    if "weak network or name" in reason:
+        return "Weak network or name evidence needs a moderator check."
+    if "linked to an existing account" in reason:
+        return "This account is linked to an existing account. A moderator will check it."
+    if "correlated account evidence" in reason:
+        return (
+            "Some browser, device or account signals are similar to another account in this server. "
+            "This is not proof of an alt account. A moderator will check it."
+        )
+    if reason and "score" in reason:
+        return "The risk score placed this attempt in the review band. A moderator will check it."
+    if decision == "MANUAL_REVIEW":
+        return (
+            "Some browser signals were unclear or did not agree. "
+            "A moderator will check this account before it is approved."
+        )
+    if decision in {"SUSPICIOUS", "HIGH_RISK"}:
+        return (
+            "Some browser, device or account signals are similar to another account in this server. "
+            "This is not proof of an alt account. A moderator will check it."
+        )
+    if reason:
+        return "This hold needs a moderator check before the account is approved."
+    return ""
 
 
 def _risk_label(result: ScoreResult, prohibited: bool, age_blocked: bool, intel_pending: bool = False) -> str:
@@ -1191,4 +1235,9 @@ async def perform_check(
         retryable=retryable,
         reason_code=reason_code,
         message=USER_MESSAGES.get(reason_code, USER_MESSAGES["blocked"]),
+        review_reason=(
+            public_review_explanation(review_reason, anti.decision)
+            if status == STATUS_REVIEW
+            else ""
+        ),
     )

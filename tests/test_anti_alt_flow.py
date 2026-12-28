@@ -254,6 +254,11 @@ async def test_v3_same_device_different_ip_is_high_risk_review_not_block():
     assert data["status"] == "review"
     assert data["verdict"] == "review"
     assert data["retryable"] is False
+    # The weighted score can be clean while the anti-alt engine holds the account.
+    # The member must see the reason and must not be told that nothing fired.
+    assert data["clean_pct"] == 100
+    assert data["checks"] == []
+    assert "similar to another account" in data["review_reason"]
     row = await repo.get_verification(data["verification_id"])
     assert row["alt_decision"] == "HIGH_RISK"
     assert row["alt_confidence"] > 0
@@ -261,6 +266,13 @@ async def test_v3_same_device_different_ip_is_high_risk_review_not_block():
     assert any(e["evidence_type"] == "device_signal_similarity" for e in row["alt_evidence"])
     assert [g["discord_id"] for g in await repo.pending_role_grants()] == [OLD_ID + 60]
     assert any(r["discord_id"] == OLD_ID + 61 for r in repo.account_relationships)
+
+    # A refresh returns the stored hold and keeps the same explanation.
+    repeat = run_structured_check(client2, csrf2, "1.1.1.1", desktop_payload(), ua=UA_DESKTOP)
+    assert repeat.status_code == 200
+    repeat_data = repeat.json()
+    assert repeat_data["status"] == "review"
+    assert repeat_data["review_reason"] == data["review_reason"]
 
 
 async def test_v3_strong_independent_evidence_blocks_even_without_provider():
