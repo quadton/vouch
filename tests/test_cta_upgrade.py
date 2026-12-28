@@ -500,3 +500,103 @@ def test_card_embed_and_panel_use_cta_branding_and_hide_network_fields():
     panel = build_panel_embed("Guild")
     assert panel.title == "Verification required"
     assert "CTA Verification" in panel.footer.text
+
+
+async def test_post_logs_renders_review_card_and_pings_alt_roles(settings, repo):
+    await repo.ensure_guild(100, "Guild")
+    await repo.update_guild(
+        100,
+        {
+            "log_channel_id": 55,
+            "security_settings": {"alt_alert_role_ids": [11, 12]},
+            "log_categories": {"verification": True, "security": True, "admin": True},
+        },
+    )
+    review_card = {
+        "username": "j1z5",
+        "discord_id": 42,
+        "verdict": "review",
+        "status": "review",
+        "clean_pct": 65,
+        "points": 35,
+        "account_age_days": 2747.0,
+        "avatar_status": "default",
+        "join_method": "panel",
+        "signals": [
+            {"key": "ip_match_verified", "label": "Network matches a verified member", "points": 25},
+            {"key": "default_avatar", "label": "Account has the default avatar", "points": 10},
+        ],
+        "linked_accounts": [
+            {
+                "discord_id": 1269318123526553673,
+                "relation": "shares network with a verified member",
+                "status": "verified",
+            }
+        ],
+        "review_reason": "Linked to an existing account",
+    }
+    verification = await repo.create_verification(100, 42, "j1z5", "", None, "panel", None, 30)
+    await repo.update_verification(
+        verification["id"],
+        {"status": "review", "verdict": "review", "card": review_card, "review_reason": "Linked to an existing account"},
+    )
+    bot = bot_module.VouchBot(settings, repo)
+    sent_channel = MagicMock(spec=discord.TextChannel)
+    sent_channel.id = 55
+    sent_channel.send = AsyncMock()
+    guild_mock = MagicMock()
+    guild_mock.default_role = None
+    guild_mock.get_channel = MagicMock(return_value=sent_channel)
+    guild_mock.get_role = MagicMock(
+        side_effect=lambda rid: SimpleNamespace(id=rid, mention=f"<@&{rid}>") if rid in (11, 12) else None
+    )
+    bot.get_guild = MagicMock(return_value=guild_mock)
+
+    await bot.post_logs()
+    kwargs = sent_channel.send.await_args.kwargs
+    assert "<@&11> <@&12>" in kwargs["content"]
+    assert [r.id for r in kwargs["allowed_mentions"].roles] == [11, 12]
+    embed = kwargs["embed"]
+    assert embed.title == "CTA Verification · Verification review: j1z5"
+    assert [f.name for f in embed.fields] == [
+        "Discord ID", "Clean", "Account age", "Avatar", "Join", "Signals", "Linked accounts",
+    ]
+    signals = next(f.value for f in embed.fields if f.name == "Signals")
+    linked = next(f.value for f in embed.fields if f.name == "Linked accounts")
+    assert "Network matches a verified member" in signals
+    assert "IP" not in signals and "IP" not in linked
+    assert "shares network with a verified member" in linked
+    assert embed.footer.text == "CTA Verification · Linked to an existing account"
+    row = await repo.get_verification(verification["id"])
+    assert row["log_posted_at"] is not None
+
+    # Verification-check events stay in log_events and are not sent as extra
+    # compact embeds on top of the card.
+    repo.log_events.clear()
+    sent_channel.send.reset_mock()
+    await emit_event(
+        repo, 100, "verification.completed",
+        dedupe_key=f"verification:{verification['id']}:attempt:1:completed",
+        user_id=42, username="j1z5", decision="approved",
+    )
+    await bot.deliver_log_events()
+    sent_channel.send.assert_not_awaited()
+    assert repo.log_events[0]["delivered_at"] is not None
+
+    # An approved card with no alt signal does not ping roles.
+    clean_card = {
+        **review_card,
+        "username": "clean",
+        "verdict": "pass",
+        "status": "approved",
+        "signals": [{"key": "account_age_lt_7d", "label": "Account is under 7 days old", "points": 15}],
+        "linked_accounts": [],
+        "review_reason": "",
+    }
+    verification2 = await repo.create_verification(100, 43, "clean", "", None, "panel", None, 30)
+    await repo.update_verification(verification2["id"], {"status": "approved", "verdict": "pass", "card": clean_card})
+    sent_channel.send.reset_mock()
+    await bot.post_logs()
+    kwargs2 = sent_channel.send.await_args.kwargs
+    assert kwargs2["content"] is None
+    assert not kwargs2["allowed_mentions"].roles

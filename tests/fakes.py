@@ -532,6 +532,22 @@ class FakeRepo:
         if v:
             v["role_applied_at"] = _now()
 
+    async def pending_log_posts(self, limit: int = 50) -> list[dict[str, Any]]:
+        out = []
+        for v in self.verifications.values():
+            if v.get("log_posted_at") is not None or not v.get("card"):
+                continue
+            if v["status"] not in ("approved", "review", "blocked", "banned"):
+                continue
+            g = self.guilds.get(v["guild_id"], {})
+            if not g.get("log_channel_id"):
+                continue
+            row = copy.deepcopy(v)
+            row["log_channel_id"] = g.get("log_channel_id")
+            row["security_settings"] = copy.deepcopy(g.get("security_settings") or {})
+            out.append(row)
+        return out[:limit]
+
     async def mark_log_posted(self, verification_id: Any) -> None:
         v = self.verifications.get(str(verification_id))
         if v:

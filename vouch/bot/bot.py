@@ -264,6 +264,29 @@ def build_card_embed(card: dict) -> discord.Embed:
     return embed
 
 
+ALT_MATCH_SIGNAL_KEYS = frozenset({
+    "ip_match_banned",
+    "ip_match_verified",
+    "ip_match_pending",
+    "subnet_match_banned",
+    "subnet_match_verified",
+    "fingerprint_match_banned",
+    "fingerprint_match_verified",
+    "fingerprint_match_pending",
+    "name_similarity_banned",
+})
+
+
+def card_is_alt_alert(card: dict, status: str) -> bool:
+    """True when a verification result is an alt detection or not approved."""
+    if status != STATUS_APPROVED:
+        return True
+    if card.get("linked_accounts"):
+        return True
+    keys = {str(signal.get("key") or "") for signal in card.get("signals") or []}
+    return bool(keys & ALT_MATCH_SIGNAL_KEYS)
+
+
 async def _avatar_bytes(member: Any) -> bytes | None:
     try:
         avatar = getattr(member, "display_avatar", None) or getattr(member, "avatar", None)
@@ -516,7 +539,23 @@ class VouchBot(commands.Bot):
                 if channel is not None and isinstance(channel, discord.TextChannel) and row.get("card"):
                     card = dict(row["card"])
                     card["status"] = row["status"]
-                    await channel.send(embed=build_card_embed(card))
+                    content = None
+                    allowed_mentions = discord.AllowedMentions.none()
+                    if card_is_alt_alert(card, str(row["status"])) and guild is not None:
+                        default_role = getattr(guild, "default_role", None)
+                        roles = []
+                        for role_id in alt_alert_role_ids(row.get("security_settings")):
+                            role = guild.get_role(role_id)
+                            if role is not None and role != default_role and role not in roles:
+                                roles.append(role)
+                        if roles:
+                            content = " ".join(role.mention for role in roles)
+                            allowed_mentions = discord.AllowedMentions(roles=roles, users=False, everyone=False)
+                    await channel.send(
+                        content=content,
+                        embed=build_card_embed(card),
+                        allowed_mentions=allowed_mentions,
+                    )
                 await self.repo.mark_log_posted(row["id"])
             except Exception:
                 log.exception("Log post failed for verification %s", row["id"])
@@ -533,6 +572,12 @@ class VouchBot(commands.Bot):
                 guild = self.get_guild(int(row["guild_id"]))
                 cats = normalize_log_categories(row.get("log_categories"))
                 if not cats.get(str(row.get("category")), True):
+                    await self.repo.mark_log_event_delivered(row["id"], None)
+                    continue
+                # Verification-check events are shown in the log channel as the
+                # verification card (posted by post_logs). Do not send compact
+                # event embeds for the same attempt on top of the card.
+                if str(row.get("dedupe_key") or "").startswith("verification:"):
                     await self.repo.mark_log_event_delivered(row["id"], None)
                     continue
                 channel_id = row.get("channel_id") or row.get("log_channel_id")

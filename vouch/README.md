@@ -196,13 +196,13 @@ Tabs: Overview, Review queue (profile cards, Approve, Confirm alt), Flagged, App
 
 ## Structured logging
 
-Events are written to `log_events` (deduplicated by key) and delivered by the bot to the configured log channel. Every event embed includes the event type, user, timestamp, server, decision, detection category, risk level and responsible moderator when relevant. Sensitive keys (`raw_ip`, `ip_address`, `fingerprint`, `token`, `secret`, `password`, `api_key`, `credential`) are stripped before storage or delivery.
+Events are written to `log_events` (deduplicated by key). Verification results appear in the configured log channel as a detailed CTA Verification card: Discord ID, Clean percentage and points, account age, avatar, join method, signals and linked accounts, with a plain-language footer reason. The wording uses "network" (not IP) everywhere. Admin events are delivered by the bot as compact embeds. Every event includes the event type, user, timestamp, server, decision, detection category, risk level and responsible moderator when relevant. Sensitive keys (`raw_ip`, `ip_address`, `fingerprint`, `token`, `secret`, `password`, `api_key`, `credential`) are stripped before storage or delivery.
 
 - **Verification events:** started, completed, rejected, expired, retried, failed.
 - **Security events:** VPN, proxy, Tor, suspicious hosting, suspicious account, account-age restriction, duplicate account, device match, repeated attempts, potential abuse.
 - **Admin events:** configuration changed, panel created, roles changed, logging changed, security settings changed, moderator action, exemption created or removed.
 
-When an alt is detected or a verification is not approved, the bot posts a `security.alt_detected` event and pings the roles chosen with `/cta logs config <role1> [role2] [role3] [role4]` (maximum four roles). Use `/cta logs config clear:true` to remove all ping roles. Role pings only work in the configured log channel.
+When an alt is detected or a verification is not approved, the verification card in the log channel pings the roles chosen with `/cta logs config <role1> [role2] [role3] [role4]` (maximum four roles). Use `/cta logs config clear:true` to remove all ping roles. Role pings only work in the configured log channel.
 
 Delivery retries with increasing delay (15s, 30s, 60s, ... up to 5 attempts). A disabled category is marked delivered without sending. A missing channel or Discord error never affects verification. Retention is set per server with `/cta logging retention` (default 30 days). Logging configuration is in `migrations/002_cta_upgrade.sql` and applies automatically on bot start.
 
