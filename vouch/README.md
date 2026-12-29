@@ -25,7 +25,7 @@ CTA Verification is a privacy-first Discord verification bot. It keeps out alt a
    - **Exempt member**: approved automatically (confirmed prohibited connections and failed intelligence checks are still enforced).
    - **0–24 pass**: the bot grants the verified role.
    - **25–54 review**: the account is held in the moderator queue.
-   - **55+ block**: blocked. A block based only on weak network/name evidence is downgraded to moderator review; a shared mobile carrier or public Wi-Fi IP never creates an alt match from the network alone. The new engine forces review when it finds `SUSPICIOUS`, `HIGH_RISK` or `MANUAL_REVIEW` evidence on an otherwise passing check.
+   - **55+ block**: blocked. A block based only on weak network/name evidence is downgraded to moderator review; a shared mobile carrier or public Wi-Fi IP never creates an alt match from the network alone. A passing score is approved even when the engine finds correlation-only `SUSPICIOUS` or `HIGH_RISK` evidence. `STRONG_ALT_EVIDENCE` still blocks, and `MANUAL_REVIEW` uncertainty still goes to moderator review.
 5. Moderators approve (hashes whitelisted as verified) or confirm an alt (account banned, hashes moved to the banned list, linked accounts flagged, verified role removed from flagged accounts). Appeals let real people ask for a review, except confirmed prohibited-connection rejections. Every action goes to the audit log and the structured log queue.
 
 ## Provider-independent anti-alt engine

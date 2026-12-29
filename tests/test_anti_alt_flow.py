@@ -237,7 +237,7 @@ async def test_v3_unrelated_iphones_with_identical_signals_are_not_strong_or_blo
     assert [h for h in repo.hashes if h["kind"] == "fingerprint"] == []
 
 
-async def test_v3_same_device_different_ip_is_high_risk_review_not_block():
+async def test_v3_clean_same_device_different_ip_is_approved_not_reviewed():
     settings = make_settings()
     repo = FakeRepo()
     oauth = FakeOAuth()
@@ -251,28 +251,28 @@ async def test_v3_same_device_different_ip_is_high_risk_review_not_block():
     second = run_structured_check(client2, csrf2, "1.1.1.1", desktop_payload(), ua=UA_DESKTOP)
     assert second.status_code == 200, second.text
     data = second.json()
-    assert data["status"] == "review"
-    assert data["verdict"] == "review"
+    assert data["status"] == "approved"
+    assert data["verdict"] == "pass"
     assert data["retryable"] is False
-    # The weighted score can be clean while the anti-alt engine holds the account.
-    # The member must see the reason and must not be told that nothing fired.
+    # A clean score is approved even when the engine records correlation-only
+    # device evidence. The evidence is still stored for moderators and audit.
     assert data["clean_pct"] == 100
     assert data["checks"] == []
-    assert "similar to another account" in data["review_reason"]
+    assert data["review_reason"] == ""
     row = await repo.get_verification(data["verification_id"])
     assert row["alt_decision"] == "HIGH_RISK"
     assert row["alt_confidence"] > 0
     assert row["alt_risk"] > 0
     assert any(e["evidence_type"] == "device_signal_similarity" for e in row["alt_evidence"])
-    assert [g["discord_id"] for g in await repo.pending_role_grants()] == [OLD_ID + 60]
+    assert sorted(g["discord_id"] for g in await repo.pending_role_grants()) == [OLD_ID + 60, OLD_ID + 61]
     assert any(r["discord_id"] == OLD_ID + 61 for r in repo.account_relationships)
 
-    # A refresh returns the stored hold and keeps the same explanation.
+    # A refresh returns the stored approval without a hold reason.
     repeat = run_structured_check(client2, csrf2, "1.1.1.1", desktop_payload(), ua=UA_DESKTOP)
     assert repeat.status_code == 200
     repeat_data = repeat.json()
-    assert repeat_data["status"] == "review"
-    assert repeat_data["review_reason"] == data["review_reason"]
+    assert repeat_data["status"] == "approved"
+    assert repeat_data["review_reason"] == ""
 
 
 async def test_v3_strong_independent_evidence_blocks_even_without_provider():
@@ -458,7 +458,7 @@ async def test_v3_ignores_client_supplied_legacy_fingerprint_for_identity():
     assert "fingerprint_match_banned" not in {c["key"] for c in data["checks"]}
 
 
-async def test_v3_ipv6_same_subnet_only_is_suspicious_review_not_block():
+async def test_v3_clean_shared_ipv6_subnet_is_approved_not_blocked():
     settings = make_settings()
     repo = FakeRepo()
     oauth = FakeOAuth()
@@ -470,8 +470,9 @@ async def test_v3_ipv6_same_subnet_only_is_suspicious_review_not_block():
     )
     client, csrf = await begin(app, repo, oauth, settings, raw="ipv6-subnet", uid=OLD_ID + 92, username="ipv6user")
     data = run_structured_check(client, csrf, "2001:db8:abcd:1::20", desktop_payload(), ua=UA_DESKTOP).json()
-    assert data["status"] == "review"
-    assert data["verdict"] == "review"
+    assert data["status"] == "approved"
+    assert data["verdict"] == "pass"
+    assert data["clean_pct"] == 100
     row = await repo.get_verification(data["verification_id"])
     assert row["alt_decision"] == "SUSPICIOUS"
     assert row["alt_decision"] != "STRONG_ALT_EVIDENCE"
@@ -479,7 +480,7 @@ async def test_v3_ipv6_same_subnet_only_is_suspicious_review_not_block():
         e["evidence_type"] == "network_subnet_shared" and e["related_account_id"] == banned_id
         for e in row["alt_evidence"]
     )
-    assert await repo.pending_role_grants() == []
+    assert [g["discord_id"] for g in await repo.pending_role_grants()] == [OLD_ID + 92]
 
 
 async def test_atomic_storage_dedupes_concurrent_requests_and_rolls_back_failure():

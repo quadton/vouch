@@ -758,7 +758,6 @@ async def perform_check(
     anti = anti_eval.result
     engine_blocks = anti.decision == DECISION_STRONG_ALT_EVIDENCE
     engine_manual = anti.decision == DECISION_MANUAL_REVIEW
-    engine_reviews = anti.requires_review and anti.decision != DECISION_LOW_RISK
 
     # 4. Alt correlation and decision policy.
     fired_keys = {h.key for h in result.hits}
@@ -868,13 +867,12 @@ async def perform_check(
         if verdict == VERDICT_BLOCK and engine_manual:
             verdict = VERDICT_REVIEW
             engine_review_reason = "Conflicting or uncertain account evidence needs manual review"
-        if verdict == VERDICT_PASS and engine_reviews:
+        if verdict == VERDICT_PASS and engine_manual:
+            # Correlation-only evidence (SUSPICIOUS or HIGH_RISK) does not
+            # hold a clean score for review. Strong evidence still blocks,
+            # and uncertain or inconsistent signals still get a manual check.
             verdict = VERDICT_REVIEW
-            engine_review_reason = (
-                "Conflicting or uncertain account evidence needs manual review"
-                if engine_manual
-                else "Correlated account evidence needs review"
-            )
+            engine_review_reason = "Conflicting or uncertain account evidence needs manual review"
         if verdict == VERDICT_PASS and assessment.state == STATE_SUSPICIOUS:
             # Suspicious provider evidence (probable VPN/proxy/residential proxy)
             # follows the review policy, never a mandatory VPN rejection.
