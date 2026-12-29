@@ -33,6 +33,19 @@ SHARED_NETWORK_TYPES = frozenset(
     {"mobile_carrier", "public_wifi", "education_network", "corporate_network"}
 )
 
+WEAK_BLOCK_SIGNALS = frozenset(
+    {
+        IP_MATCH_BANNED,
+        SUBNET_MATCH_BANNED,
+        NAME_SIMILARITY_BANNED,
+        IP_MATCH_VERIFIED,
+        SUBNET_MATCH_VERIFIED,
+        IP_MATCH_PENDING,
+        FINGERPRINT_MATCH_VERIFIED,
+        FINGERPRINT_MATCH_PENDING,
+    }
+)
+
 
 @dataclass
 class AltInput:
@@ -144,13 +157,27 @@ def assess_alt(inp: AltInput) -> AltAssessment:
     # signals) keeps the block decision.
     downgrade = False
     if inp.score_verdict == VERDICT_BLOCK and not inp.banned_fingerprint:
-        strong_combo = (
-            inp.banned_fingerprint
-            or (banned_ip and banned_subnet and inp.name_similar)
-            or (banned_ip and inp.name_similar)
-            or (banned_ip and inp.recent_ip_accounts >= 3 and not shared_network)
-        )
-        if not strong_combo:
+        fired = set(inp.fired)
+        if fired:
+            only_weak_evidence = fired <= WEAK_BLOCK_SIGNALS
+            fired_banned_ip = IP_MATCH_BANNED in fired and banned_ip
+            fired_banned_subnet = SUBNET_MATCH_BANNED in fired and banned_subnet
+            fired_name = NAME_SIMILARITY_BANNED in fired and inp.name_similar
+            strong_combo = (
+                (fired_banned_ip and fired_banned_subnet and fired_name)
+                or (fired_banned_ip and fired_name)
+                or (fired_banned_ip and inp.recent_ip_accounts >= 3 and not shared_network)
+            )
+        else:
+            # Direct callers may omit fired signals. Keep the conservative
+            # behaviour used by those inputs.
+            only_weak_evidence = True
+            strong_combo = (
+                (banned_ip and banned_subnet and inp.name_similar)
+                or (banned_ip and inp.name_similar)
+                or (banned_ip and inp.recent_ip_accounts >= 3 and not shared_network)
+            )
+        if only_weak_evidence and not strong_combo:
             downgrade = True
             outcome = OUTCOME_SUSPICIOUS
             reason = reason or "weak network or name evidence needs moderator review"

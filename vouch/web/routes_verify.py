@@ -376,8 +376,12 @@ async def api_verify_check(request: Request, body: CheckRequest):
 
         card = ProfileCard.from_dict(verification.get("card") or {}).to_dict()
         rejection_code = verification.get("rejection_code") or card.get("rejection_code") or ""
+        verdict = str(verification.get("verdict") or "block")
+        enforced = bool(verification.get("enforced") or card.get("enforced"))
         if status == STATUS_APPROVED:
             reason_code = "approved"
+            verdict = "pass"
+            enforced = False
         elif status == STATUS_REVIEW:
             reason_code = "review"
         elif rejection_code in ("prohibited_connection", "account_age"):
@@ -388,7 +392,7 @@ async def api_verify_check(request: Request, body: CheckRequest):
             {
                 "verification_id": str(verification["id"]),
                 "status": status,
-                "verdict": verification.get("verdict") or "block",
+                "verdict": verdict,
                 "points": int(verification.get("points") or 0),
                 "clean_pct": int(verification.get("clean_pct") or 100),
                 "retryable": False,
@@ -402,7 +406,7 @@ async def api_verify_check(request: Request, body: CheckRequest):
                     if status == STATUS_REVIEW
                     else ""
                 ),
-                "enforced": bool(verification.get("enforced") or card.get("enforced")),
+                "enforced": enforced,
                 "checks": [
                     {"key": s.get("key"), "label": s.get("label"), "points": s.get("points")}
                     for s in card.get("signals", [])

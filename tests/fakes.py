@@ -707,13 +707,20 @@ class FakeRepo:
         v.update(
             {
                 "status": STATUS_APPROVED,
-                "verdict": "review",
+                "verdict": "pass",
+                "rejection_code": "",
+                "enforced": False,
                 "decided_at": _now(),
                 "decided_by": actor_id,
                 "decision_note": note or "approved by moderator",
                 "review_reason": "",
             }
         )
+        if isinstance(v.get("card"), dict):
+            v["card"].update({
+                "verdict": "pass", "review_reason": "",
+                "rejection_code": "", "enforced": False,
+            })
         expiry = expires_at or (_now() + dt.timedelta(days=90))
         for h in self.hashes:
             if h["guild_id"] == v["guild_id"] and h["discord_id"] == v["discord_id"]:
@@ -887,10 +894,37 @@ class FakeRepo:
             for f in self.flags:
                 if f["guild_id"] == a["guild_id"] and f["discord_id"] == a["discord_id"] and f["cleared_at"] is None:
                     f["cleared_at"] = _now()
-            for v in self.verifications.values():
-                if v["guild_id"] == a["guild_id"] and v["discord_id"] == a["discord_id"]:
-                    v["status"] = STATUS_APPROVED
-                    break
+            candidates = [
+                v for v in self.verifications.values()
+                if v["guild_id"] == a["guild_id"] and v["discord_id"] == a["discord_id"]
+            ]
+            target = max(candidates, key=lambda v: v["created_at"]) if candidates else None
+            if target is not None:
+                target.update(
+                    {
+                        "status": STATUS_APPROVED,
+                        "verdict": "pass",
+                        "rejection_code": "",
+                        "enforced": False,
+                        "decided_at": _now(),
+                        "decided_by": actor_id,
+                        "decision_note": note or "appeal approved",
+                        "review_reason": "",
+                    }
+                )
+                if isinstance(target.get("card"), dict):
+                    target["card"].update({
+                        "verdict": "pass", "review_reason": "",
+                        "rejection_code": "", "enforced": False,
+                    })
+                for v in self.verifications.values():
+                    if (
+                        v is not target
+                        and v["guild_id"] == a["guild_id"]
+                        and v["discord_id"] == a["discord_id"]
+                        and v["status"] in ("review", "blocked", "banned", "retry")
+                    ):
+                        v["status"] = STATUS_EXPIRED
         self.audit.append(
             {
                 "id": len(self.audit) + 1,
@@ -940,6 +974,40 @@ class FakeRepo:
         v = self.verifications.get(str(verification_id))
         if v and v.get("role_applied_at") is None:
             v["role_applied_at"] = _now()
+
+    async def pending_ban_applications(self, limit: int = 50) -> list[dict[str, Any]]:
+        out = []
+        for v in self.verifications.values():
+            if v["status"] == STATUS_BANNED and v.get("ban_applied_at") is None:
+                out.append({
+                    "id": v["id"],
+                    "guild_id": v["guild_id"],
+                    "discord_id": v["discord_id"],
+                    "decision_note": v.get("decision_note") or "",
+                })
+        return out[:limit]
+
+    async def mark_ban_applied(self, verification_id: Any) -> None:
+        v = self.verifications.get(str(verification_id))
+        if v and v.get("ban_applied_at") is None:
+            v["ban_applied_at"] = _now()
+
+    async def flags_pending_role_removal(self, limit: int = 50) -> list[dict[str, Any]]:
+        out = []
+        for flag in self.flags:
+            guild = self.guilds.get(flag["guild_id"])
+            if not guild or not guild.get("verified_role_id"):
+                continue
+            if flag.get("cleared_at") is None and flag.get("role_removed_at") is None:
+                row = copy.deepcopy(flag)
+                row["verified_role_id"] = guild["verified_role_id"]
+                out.append(row)
+        return out[:limit]
+
+    async def mark_flag_role_removed(self, flag_id: int) -> None:
+        for flag in self.flags:
+            if flag["id"] == flag_id:
+                flag["role_removed_at"] = _now()
 
     async def pending_log_posts(self, limit: int = 50) -> list[dict[str, Any]]:
         out = []

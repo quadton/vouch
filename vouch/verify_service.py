@@ -840,6 +840,15 @@ async def perform_check(
             reason_code = "intel_unavailable"
             review_reason = "Network check is temporarily unavailable"
             retryable = True
+    elif engine_blocks:
+        # The provider-independent engine found strong independent evidence.
+        # This works even when network intelligence is unavailable and cannot
+        # be bypassed by an exemption.
+        status = STATUS_BLOCKED
+        verdict = VERDICT_BLOCK
+        reason_code = "blocked"
+        rejection_code = "blocked"
+        review_reason = "Strong correlated account evidence"
     elif is_exempt:
         status = STATUS_APPROVED
         verdict = VERDICT_PASS
@@ -852,14 +861,6 @@ async def perform_check(
         rejection_code = "account_age"
         enforced = True
         review_reason = f"Account age below server minimum ({min_age_days} days)"
-    elif engine_blocks:
-        # The provider-independent engine found strong independent evidence.
-        # This works even when network intelligence is unavailable.
-        status = STATUS_BLOCKED
-        verdict = VERDICT_BLOCK
-        reason_code = "blocked"
-        rejection_code = "blocked"
-        review_reason = "Strong correlated account evidence"
     else:
         engine_review_reason = ""
         if verdict == VERDICT_BLOCK and alt.downgrade_block_to_review:
@@ -1198,7 +1199,7 @@ async def perform_check(
             SUBNET_MATCH_BANNED, SUBNET_MATCH_VERIFIED,
         }):
             alt_matches.add(label)
-    if (status != STATUS_APPROVED and reason_code not in ("intel_unavailable", "invalid_input")) or alt_matches:
+    if status != STATUS_APPROVED and (reason_code not in ("intel_unavailable", "invalid_input") or alt_matches):
         await emit_event(
             repo, guild_id, "security.alt_detected",
             dedupe_key=f"{dedupe_base}:alt",

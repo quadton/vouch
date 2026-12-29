@@ -58,6 +58,93 @@ templates.env.globals["avatar_url"] = _discord_avatar_url
 templates.env.globals["version"] = __version__
 
 
+class RequestSizeLimitMiddleware:
+    """Reject request bodies larger than the configured limit.
+
+    Checks Content-Length when present and also counts streamed/chunked bytes,
+    so a body without a length header cannot bypass the limit.
+    """
+
+    def __init__(self, app: Any, *, max_bytes: int) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def _fail(
+        self, scope, receive, send, status_code: int, api_message: str,
+        page_title: str, page_message: str,
+    ) -> None:
+        if str(scope.get("path") or "").startswith("/api/"):
+            response = JSONResponse({"error": api_message}, status_code=status_code)
+        else:
+            request = Request(scope, receive)
+            response = templates.TemplateResponse(
+                request,
+                "error.html",
+                {"title": page_title, "message": page_message},
+                status_code=status_code,
+            )
+        await response(scope, receive, send)
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        headers: dict[bytes, bytes] = {}
+        for key, value in scope.get("headers") or []:
+            headers[bytes(key).lower()] = value
+        raw_length = headers.get(b"content-length")
+        if raw_length is not None:
+            try:
+                content_length = int(raw_length.decode("latin-1").strip())
+            except (UnicodeDecodeError, ValueError):
+                await self._fail(
+                    scope, receive, send, 400, "Invalid Content-Length.",
+                    "Bad request", "The request could not be read.",
+                )
+                return
+            if content_length < 0:
+                await self._fail(
+                    scope, receive, send, 400, "Invalid Content-Length.",
+                    "Bad request", "The request could not be read.",
+                )
+                return
+            if content_length > self.max_bytes:
+                await self._fail(
+                    scope, receive, send, 413, "Request is too large.",
+                    "Request too large", "The request is too large.",
+                )
+                return
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            message = await receive()
+            if message.get("type") == "http.disconnect":
+                return
+            body = message.get("body") or b""
+            total += len(body)
+            if total > self.max_bytes:
+                await self._fail(
+                    scope, receive, send, 413, "Request is too large.",
+                    "Request too large", "The request is too large.",
+                )
+                return
+            if body:
+                chunks.append(body)
+            if not message.get("more_body", False):
+                break
+        body = b"".join(chunks)
+        delivered = False
+
+        async def replay_receive():
+            nonlocal delivered
+            if not delivered:
+                delivered = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay_receive, send)
+
+
 def create_app(
     settings: Settings | None = None,
     repo: Any | None = None,
@@ -142,34 +229,11 @@ def create_app(
 
     app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
-    @app.middleware("http")
-    async def request_size_limit(request: Request, call_next):
-        try:
-            limit = int(getattr(settings, "max_request_bytes", 131072) or 131072)
-        except (TypeError, ValueError):
-            limit = 131072
-        content_length = request.headers.get("content-length")
-        if content_length:
-            try:
-                if int(content_length) > limit:
-                    if request.url.path.startswith("/api/"):
-                        return JSONResponse({"error": "Request is too large."}, status_code=413)
-                    return templates.TemplateResponse(
-                        request,
-                        "error.html",
-                        {"title": "Request too large", "message": "The request is too large."},
-                        status_code=413,
-                    )
-            except ValueError:
-                if request.url.path.startswith("/api/"):
-                    return JSONResponse({"error": "Invalid Content-Length."}, status_code=400)
-                return templates.TemplateResponse(
-                    request,
-                    "error.html",
-                    {"title": "Bad request", "message": "The request could not be read."},
-                    status_code=400,
-                )
-        return await call_next(request)
+    try:
+        request_limit = int(getattr(settings, "max_request_bytes", 131072) or 131072)
+    except (TypeError, ValueError):
+        request_limit = 131072
+    app.add_middleware(RequestSizeLimitMiddleware, max_bytes=request_limit)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):

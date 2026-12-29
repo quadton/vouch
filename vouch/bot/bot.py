@@ -78,6 +78,15 @@ CONFIG_KEYS = {
     "name": "Server display name",
 }
 
+CONFIG_INT_RANGES: dict[str, tuple[int, int]] = {
+    "review_threshold": (0, 1000),
+    "block_threshold": (1, 2000),
+    "hash_retention_days": (1, 3650),
+    "review_retention_days": (1, 3650),
+    "log_retention_days": (1, 3650),
+    "min_account_age_days": (0, 3650),
+}
+
 
 # ---------------------------------------------------------------------------
 # Private verification links
@@ -264,27 +273,9 @@ def build_card_embed(card: dict) -> discord.Embed:
     return embed
 
 
-ALT_MATCH_SIGNAL_KEYS = frozenset({
-    "ip_match_banned",
-    "ip_match_verified",
-    "ip_match_pending",
-    "subnet_match_banned",
-    "subnet_match_verified",
-    "fingerprint_match_banned",
-    "fingerprint_match_verified",
-    "fingerprint_match_pending",
-    "name_similarity_banned",
-})
-
-
 def card_is_alt_alert(card: dict, status: str) -> bool:
-    """True when a verification result is an alt detection or not approved."""
-    if status != STATUS_APPROVED:
-        return True
-    if card.get("linked_accounts"):
-        return True
-    keys = {str(signal.get("key") or "") for signal in card.get("signals") or []}
-    return bool(keys & ALT_MATCH_SIGNAL_KEYS)
+    """True when a verification result is not approved and needs alert roles."""
+    return status != STATUS_APPROVED
 
 
 async def _avatar_bytes(member: Any) -> bytes | None:
@@ -450,16 +441,19 @@ class VouchBot(commands.Bot):
             guild = self.get_guild(int(row["guild_id"]))
             try:
                 if guild is None:
-                    await self.repo.mark_role_applied(row["id"])
                     continue
                 role = guild.get_role(int(row["verified_role_id"]))
+                if role is None:
+                    continue
                 member = guild.get_member(int(row["discord_id"]))
                 if member is None:
                     try:
                         member = await guild.fetch_member(int(row["discord_id"]))
                     except discord.NotFound:
                         member = None
-                if role is not None and member is not None and role not in member.roles:
+                if member is None:
+                    continue
+                if role not in member.roles:
                     await member.add_roles(role, reason="CTA Verification passed")
                     try:
                         await member.send(f"CTA Verification: you are verified in **{guild.name}**. Welcome in.")
@@ -474,7 +468,6 @@ class VouchBot(commands.Bot):
                 await self.repo.mark_role_applied(row["id"])
             except discord.Forbidden:
                 log.error("Missing permission to add verified role in guild %s", row["guild_id"])
-                await self.repo.mark_role_applied(row["id"])
             except Exception:
                 log.exception("Grant failed for verification %s", row["id"])
 
@@ -488,7 +481,6 @@ class VouchBot(commands.Bot):
             guild = self.get_guild(int(row["guild_id"]))
             try:
                 if guild is None:
-                    await self.repo.mark_ban_applied(row["id"])
                     continue
                 reason = str(row.get("decision_note") or "Confirmed alt account")[:400]
                 try:
@@ -497,6 +489,7 @@ class VouchBot(commands.Bot):
                     pass
                 except discord.Forbidden:
                     log.error("Missing ban permission in guild %s", row["guild_id"])
+                    continue
                 await self.repo.mark_ban_applied(row["id"])
             except Exception:
                 log.exception("Ban failed for verification %s", row["id"])
@@ -511,16 +504,23 @@ class VouchBot(commands.Bot):
             guild = self.get_guild(int(flag["guild_id"]))
             try:
                 if guild is None:
-                    await self.repo.mark_flag_role_removed(flag["id"])
                     continue
                 role = guild.get_role(int(flag["verified_role_id"])) if flag.get("verified_role_id") else None
+                if role is None:
+                    continue
                 member = guild.get_member(int(flag["discord_id"]))
-                if role is not None and member is not None and role in member.roles:
+                if member is None:
+                    try:
+                        member = await guild.fetch_member(int(flag["discord_id"]))
+                    except discord.NotFound:
+                        member = None
+                if member is None:
+                    continue
+                if role in member.roles:
                     await member.remove_roles(role, reason=f"CTA Verification: flagged linked account ({flag.get('reason', '')})")
                 await self.repo.mark_flag_role_removed(flag["id"])
             except discord.Forbidden:
                 log.error("Missing permission to remove role in guild %s", flag["guild_id"])
-                await self.repo.mark_flag_role_removed(flag["id"])
             except Exception:
                 log.exception("Flag role removal failed for flag %s", flag["id"])
 
@@ -574,10 +574,13 @@ class VouchBot(commands.Bot):
                 if not cats.get(str(row.get("category")), True):
                     await self.repo.mark_log_event_delivered(row["id"], None)
                     continue
-                # Verification-check events are shown in the log channel as the
-                # verification card (posted by post_logs). Do not send compact
-                # event embeds for the same attempt on top of the card.
-                if str(row.get("dedupe_key") or "").startswith("verification:"):
+                # Verification-check attempt events are shown in the log channel
+                # as the verification card (posted by post_logs). Do not send
+                # compact event embeds for the same attempt on top of the card.
+                # Other verification-keyed events (started, expired, attempt
+                # limit) have no card and must still be delivered.
+                dedupe_key = str(row.get("dedupe_key") or "")
+                if dedupe_key.startswith("verification:") and ":attempt:" in dedupe_key:
                     await self.repo.mark_log_event_delivered(row["id"], None)
                     continue
                 channel_id = row.get("channel_id") or row.get("log_channel_id")
@@ -1480,6 +1483,10 @@ async def _config_set_impl(interaction: discord.Interaction, key: str, value: st
             await _error(interaction, f"{CONFIG_KEYS[key]} must be a whole number.")
             return
         new_value = int(str(value).strip())
+        bounds = CONFIG_INT_RANGES.get(key)
+        if bounds is not None and not (bounds[0] <= new_value <= bounds[1]):
+            await _error(interaction, f"{CONFIG_KEYS[key]} must be between {bounds[0]} and {bounds[1]}.")
+            return
         if key in ("review_threshold", "block_threshold"):
             review = new_value if key == "review_threshold" else int(row.get("review_threshold", 25))
             block = new_value if key == "block_threshold" else int(row.get("block_threshold", 55))
@@ -1611,6 +1618,10 @@ async def vouch_config_import(interaction: discord.Interaction, file: discord.At
             fields[key] = None
             continue
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            await _error(interaction, f"Invalid value for `{key}`. Import cancelled; nothing changed.")
+            return
+        bounds = CONFIG_INT_RANGES.get(key)
+        if bounds is not None and not (bounds[0] <= value <= bounds[1]):
             await _error(interaction, f"Invalid value for `{key}`. Import cancelled; nothing changed.")
             return
         fields[key] = value

@@ -667,8 +667,14 @@ class Repository:
                 row = await conn.fetchrow(
                     """
                     update verifications
-                    set status = $2, verdict = 'review', decided_at = $3, decided_by = $4,
-                        decision_note = $5, updated_at = $3, review_reason = ''
+                    set status = $2, verdict = 'pass', rejection_code = '', enforced = false,
+                        decided_at = $3, decided_by = $4, decision_note = $5,
+                        updated_at = $3, review_reason = '',
+                        card = case when card is null then null
+                                    else card || jsonb_build_object(
+                                        'verdict', 'pass', 'review_reason', '',
+                                        'rejection_code', '', 'enforced', false
+                                    ) end
                     where id = $1 and status = 'review'
                       and coalesce(rejection_code, '') <> 'prohibited_connection'
                     returning *
@@ -1029,8 +1035,14 @@ class Repository:
                         await conn.execute(
                             """
                             update verifications
-                            set status = 'approved', decided_at = now(), decided_by = $2,
-                                decision_note = $3, updated_at = now()
+                            set status = 'approved', verdict = 'pass', rejection_code = '',
+                                enforced = false, decided_at = now(), decided_by = $2,
+                                decision_note = $3, updated_at = now(), review_reason = '',
+                                card = case when card is null then null
+                                            else card || jsonb_build_object(
+                                                'verdict', 'pass', 'review_reason', '',
+                                                'rejection_code', '', 'enforced', false
+                                            ) end
                             where id = $1
                             """,
                             target_verification["id"],
@@ -1706,9 +1718,10 @@ class Repository:
                         row["id"],
                     )
                     await conn.execute(
-                        "delete from identity_hashes where guild_id = $1 and discord_id = $2 and status = 'review'",
+                        "delete from identity_hashes where guild_id = $1 and discord_id = $2 and verification_id = $3 and status = 'review'",
                         row["guild_id"],
                         row["discord_id"],
+                        row["id"],
                     )
                     await conn.execute(
                         """

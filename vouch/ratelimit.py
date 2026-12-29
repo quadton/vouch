@@ -108,6 +108,11 @@ class RateLimiter:
         for key in list(self._blocked_until.keys()):
             if self._blocked_until[key] <= now:
                 self._blocked_until.pop(key, None)
+                self._denials.pop(key, None)
+        active = set(self._hits) | set(self._blocked_until)
+        for key in list(self._denials.keys()):
+            if key not in active:
+                self._denials.pop(key, None)
         self._last_prune = now
 
     async def close(self) -> None:
