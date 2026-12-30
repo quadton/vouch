@@ -13,6 +13,7 @@ Bundled datasets:
 
 Additional optional provenance is documented in ``DATASET_SPECS``.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -24,7 +25,7 @@ import os
 import tempfile
 import time
 from bisect import bisect_right
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
@@ -35,7 +36,6 @@ from .base import (
     CLASS_HOSTING,
     CLASS_MOBILE,
     CLASS_PROBABLE_PROXY,
-    CLASS_RESIDENTIAL,
     EVIDENCE_BEHAVIORAL,
     EVIDENCE_FEED,
     EVIDENCE_ASN_INFERENCE,
@@ -44,7 +44,6 @@ from .base import (
     ProviderResult,
     STATUS_INVALID_INPUT,
     STATUS_OK,
-    STATUS_UNAVAILABLE,
     utc_now,
 )
 from .iputil import is_public_ip, normalize_ip
@@ -281,9 +280,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         attribution="Curated hosting ranges + Amazon AWS public IP ranges + Google Cloud public IP ranges + Microsoft Azure published tags",
         license="Provider-published public network ranges; see each provider's terms",
         allow_addresses=False,
-        extra_urls=(
-            ("https://www.gstatic.com/ipranges/cloud.json", parse_gcp_ranges),
-        ),
+        extra_urls=(("https://www.gstatic.com/ipranges/cloud.json", parse_gcp_ranges),),
         stored_parser=parse_cidr_text_list,
     ),
 }
@@ -530,7 +527,9 @@ class DatasetManager:
         health = current.health
         health.last_attempt = utc_now()
         try:
-            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, headers={"User-Agent": USER_AGENT}) as client:
+            async with httpx.AsyncClient(
+                timeout=timeout, follow_redirects=False, headers={"User-Agent": USER_AGENT}
+            ) as client:
                 response = await client.get(spec.url)
                 if response.status_code != 200:
                     raise ValueError(f"download returned HTTP {response.status_code}")
@@ -734,8 +733,6 @@ class LocalProvider(IPProvider):
                 return self.invalid_result(canonical, "non-public address")
             return await self._assess_public(canonical, context or {})
 
-        import asyncio
-
         return _run()
 
     @staticmethod
@@ -808,8 +805,16 @@ class LocalProvider(IPProvider):
         # evidence and never a mandatory rejection or a clean confirmation.
         vpn: bool | None = None
         proxy: bool | None = None
-        tor: bool | None = True if tor_match and tor_freshness in ("fresh", "stale") else (False if tor_freshness in ("fresh", "stale") else None)
-        hosting: bool | None = True if hosting_match and hosting_freshness in ("fresh", "stale") else (False if hosting_freshness in ("fresh", "stale") else None)
+        tor: bool | None = (
+            True
+            if tor_match and tor_freshness in ("fresh", "stale")
+            else (False if tor_freshness in ("fresh", "stale") else None)
+        )
+        hosting: bool | None = (
+            True
+            if hosting_match and hosting_freshness in ("fresh", "stale")
+            else (False if hosting_freshness in ("fresh", "stale") else None)
+        )
         mobile: bool | None = None
         privacy_available = False
         if geo is not None:
@@ -935,7 +940,11 @@ class LocalProvider(IPProvider):
                 self._cache[ip] = (now + self._cache_ttl, clean)
                 if len(self._cache) > 2048:
                     self._cache = {k: v for k, v in self._cache.items() if v[0] > now}
-                self._geo_health = {"status": "ok", "last_error": "", "last_success": utc_now().isoformat(timespec="seconds")}
+                self._geo_health = {
+                    "status": "ok",
+                    "last_error": "",
+                    "last_success": utc_now().isoformat(timespec="seconds"),
+                }
                 return clean
             except Exception as exc:
                 last_error = type(exc).__name__
@@ -943,12 +952,14 @@ class LocalProvider(IPProvider):
                     await asyncio.sleep(0.2 * (attempt + 1))
                     continue
                 break
-        self._geo_health = {"status": "unavailable", "last_error": last_error[:120], "last_success": self._geo_health.get("last_success")}
+        self._geo_health = {
+            "status": "unavailable",
+            "last_error": last_error[:120],
+            "last_success": self._geo_health.get("last_success"),
+        }
         return None
 
-    async def lookup(
-        self, ip: str, context: dict[str, Any] | None = None
-    ) -> Any:
+    async def lookup(self, ip: str, context: dict[str, Any] | None = None) -> Any:
         """Legacy lookup(ip) -> IPInfo interface."""
         result = await self.lookup_result(ip, context)
         return result.to_ipinfo()

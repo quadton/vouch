@@ -1,9 +1,10 @@
 {% extends "base.html" %}
-{% block title %}What CTA Verification collects · CTA Verification{% endblock %}
+{% block title %}Security and data handling · Vouch{% endblock %}
+{% block description %}What Vouch collects, what it never stores, how data is hashed and retained, and how to report a security issue.{% endblock %}
 {% block content %}
-<p class="eyebrow">Privacy by design</p>
-<h1>What CTA Verification collects and why</h1>
-<p class="lede">CTA Verification collects the minimum needed to catch duplicate accounts and unsupported connections. It keeps no raw network address, no email and no raw device fingerprint.</p>
+<p class="eyebrow">Security and privacy by design</p>
+<h1>What Vouch collects and why</h1>
+<p class="lede">Vouch collects the minimum needed to catch duplicate accounts and unsupported connections. It keeps no raw network address, no email and no raw device fingerprint.</p>
 
 <section class="card">
   <h2>Collected during verification</h2>
@@ -30,7 +31,7 @@
     <li>Raw network addresses. They are hashed at the top of the check and never written to the database, logs or audit trail.</li>
     <li>Raw device fingerprints.</li>
     <li>Message content, friend lists, server lists (except servers you manage when you open the moderator dashboard), or payment data.</li>
-    <li>Any analytics, advertising trackers, or third-party scripts on the verify page.</li>
+    <li>Any analytics, advertising trackers, or third-party scripts on the verify page. Cloudflare Turnstile is the only optional exception, and only when the server enables it for abuse protection.</li>
   </ul>
 </section>
 
@@ -38,16 +39,22 @@
   <h2>Processing and third parties</h2>
   <ul class="plain-list">
     <li><strong>Discord</strong> — OAuth2 sign-in (<code>identify</code>; <code>guilds</code> only for moderators) and the bot gateway.</li>
-    <li><strong>Connection lookup provider</strong> — a free lookup returns coarse country, city, network name and connection category. It sees the network address during the lookup. CTA Verification uses the country in memory for the timezone check and saves only the connection category. It does not save the city, country or network name. Server owners can turn it off.</li>
+    <li><strong>Connection lookup provider</strong> — a free lookup returns coarse country, city, network name and connection category. It sees the network address during the lookup. Vouch uses the country in memory for the timezone check and saves only the connection category. It does not save the city, country or network name. Server owners can turn it off.</li>
     <li><strong>Optional premium lookup provider</strong> — only if the server owner configures a key, for stronger VPN and proxy detection.</li>
     <li><strong>Supabase</strong> — PostgreSQL database. Only hashes and coarse data are stored.</li>
-    <li>CTA Verification uses no other services and runs no analytics.</li>
+    <li>Vouch uses no other services and runs no analytics.</li>
   </ul>
 </section>
 
-<section class="card">
+<section class="card" id="contact">
   <h2>Your choices</h2>
   <p>You can appeal a hold or a block from the result page. Confirmed VPN, proxy and Tor rejections end verification immediately and cannot be appealed. Ask a moderator for a new private link after you change your connection.</p>
   <p class="muted small">Server owners: see the <a href="/privacy">privacy policy draft</a> for a ready-to-use text.</p>
+</section>
+
+<section class="card" id="security-contact">
+  <h2>Security contact</h2>
+  <p>Report a vulnerability privately through <a href="https://github.com/quadton/vouch/security/advisories/new" rel="noopener noreferrer">GitHub private vulnerability reporting</a>. Include steps to reproduce and the affected version. Do not include real user data, tokens or secrets in a report.</p>
+  <p class="small muted">See <a href="https://github.com/quadton/vouch/blob/main/SECURITY.md" rel="noopener noreferrer">SECURITY.md</a> for supported versions and the disclosure policy.</p>
 </section>
 {% endblock %}

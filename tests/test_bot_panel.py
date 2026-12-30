@@ -128,7 +128,7 @@ async def test_panel_button_creates_private_verification_link(settings, repo):
     link = next(line for line in message.splitlines() if line.startswith("http"))
     prefix = f"{settings.public_base_url}/verify/100/"
     assert link.startswith(prefix)
-    raw_token = link[len(prefix):]
+    raw_token = link[len(prefix) :]
     assert raw_token
 
     assert len(repo.tokens) == 1

@@ -4,13 +4,13 @@ Separates independent classification categories, weights evidence by type and
 reliability, tracks provider independence and maps provider results to explicit
 intelligence states. It never collapses everything into one ``is_bad_ip`` flag.
 """
+
 from __future__ import annotations
 
 from dataclasses import replace
 from typing import Any
 
 from .base import (
-    ALL_CLASSIFICATIONS,
     Assessment,
     CLASS_CONFIRMED_PROXY,
     CLASS_CONFIRMED_TOR,
@@ -26,7 +26,6 @@ from .base import (
     CLASS_RESIDENTIAL_PROXY_SUSPICION,
     CLASS_UNKNOWN,
     EVIDENCE_ASN_INFERENCE,
-    EVIDENCE_BEHAVIORAL,
     EVIDENCE_DIRECT_PROVIDER,
     EVIDENCE_FEED,
     Evidence,
@@ -42,9 +41,6 @@ from .base import (
     STATE_UNKNOWN,
     STATUS_INVALID_INPUT,
     STATUS_OK,
-    STATUS_TIMEOUT,
-    STATUS_UNAVAILABLE,
-    utc_now,
 )
 
 # Direct evidence must reach these thresholds to support a mandatory rejection.
@@ -105,7 +101,9 @@ def _result_evidence(result: ProviderResult) -> list[Evidence]:
             ctype = "mobile"
         elif any(word in org for word in ("university", "college", "school", "academic")):
             ctype = "education"
-        elif any(word in org for word in ("hosting", "datacenter", "data center", "cloud", "vps", "server")) and family not in {"fake", "outage"}:
+        elif any(
+            word in org for word in ("hosting", "datacenter", "data center", "cloud", "vps", "server")
+        ) and family not in {"fake", "outage"}:
             ctype = "hosting"
         elif any(word in org for word in ("broadband", "cable", "fiber", "dsl", "telecom", "internet service")):
             ctype = "residential"
@@ -205,18 +203,21 @@ def classify_results(
     all_evidence = marked
 
     confirmed_evidence = [
-        item for item in all_evidence
+        item
+        for item in all_evidence
         if item.category in PROHIBITED_CLASSES and _confirmed_ok(item, confirmed_min_confidence)
     ]
     probable_evidence = [
-        item for item in all_evidence
+        item
+        for item in all_evidence
         if item.category in PROBABLE_CLASSES and _probable_ok(item, probable_min_confidence)
     ]
     # Explicit provider classifications below the confirmed threshold (for
     # example a low MaxMind anonymizer_confidence) are still suspicious and
     # must go to review, but they never trigger the mandatory rejection.
     weak_confirmed = [
-        item for item in all_evidence
+        item
+        for item in all_evidence
         if item.category in PROHIBITED_CLASSES
         and not _confirmed_ok(item, confirmed_min_confidence)
         and _probable_ok(item, probable_min_confidence)
@@ -260,9 +261,13 @@ def classify_results(
         classifications = [CLASS_UNKNOWN]
 
     families = sorted({(r.dataset_family or r.provider) for r in usable})
-    independent_families = sorted({
-        item.provider_family for item in all_evidence if item.evidence_type in (EVIDENCE_DIRECT_PROVIDER, EVIDENCE_FEED)
-    })
+    independent_families = sorted(
+        {
+            item.provider_family
+            for item in all_evidence
+            if item.evidence_type in (EVIDENCE_DIRECT_PROVIDER, EVIDENCE_FEED)
+        }
+    )
 
     clean_families: set[str] = set()
     prohibited_families: set[str] = set()
@@ -295,7 +300,9 @@ def classify_results(
         info.source = "+".join(families)
 
     providers_ok = [r.provider for r in usable]
-    providers_failed = [f"{r.provider}:{r.status}" for r in failed if r.status not in (STATUS_INVALID_INPUT, "unsupported")]
+    providers_failed = [
+        f"{r.provider}:{r.status}" for r in failed if r.status not in (STATUS_INVALID_INPUT, "unsupported")
+    ]
 
     if any(r.status == STATUS_INVALID_INPUT for r in results) and not usable:
         return Assessment(
@@ -314,7 +321,8 @@ def classify_results(
     # A provider confirms clean only with explicit negative values for ALL
     # prohibited categories (VPN, proxy, Tor). A missing field is never clean.
     privacy_confirmed_clean = [
-        r for r in usable
+        r
+        for r in usable
         if r.privacy_available
         and r.vpn is False
         and r.proxy is False

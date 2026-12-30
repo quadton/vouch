@@ -1,4 +1,5 @@
 """Guild settings validation shared by the dashboard forms and the JSON API."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -55,9 +56,21 @@ def parse_settings(raw: dict[str, Any], current: dict[str, Any]) -> tuple[dict[s
         if val is not None:
             fields[key] = val
 
-    min_age = _opt_int(get("min_account_age_days", current.get("min_account_age_days", 0)), "Minimum account age (days)", errors, 0, 3650)
+    min_age = _opt_int(
+        get("min_account_age_days", current.get("min_account_age_days", 0)),
+        "Minimum account age (days)",
+        errors,
+        0,
+        3650,
+    )
     if min_age is not None:
         fields["min_account_age_days"] = min_age
+
+    alt_policy = str(get("alt_policy", current.get("alt_policy", "standard")) or "standard").strip().lower()
+    if alt_policy not in {"standard", "high_risk_review", "strict"}:
+        errors.append("Anti-alt policy must be standard, high_risk_review or strict")
+    else:
+        fields["alt_policy"] = alt_policy
 
     log_cats = current.get("log_categories") if isinstance(current.get("log_categories"), dict) else {}
     raw_cats: dict[str, Any] = {}

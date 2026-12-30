@@ -1,12 +1,17 @@
-{% extends "base.html" %}
-{% block title %}Banned list · {{ guild.name or guild.id }}{% endblock %}
-{% block content %}
-<p class="eyebrow">Server dashboard</p>
-<h1>Banned list</h1>
-{% include "dashboard/_nav.html" %}
+{% extends "dashboard/base_dash.html" %}
+{% block title %}Banned list · {{ guild.name or guild.id }} · Vouch{% endblock %}
+{% block crumb %}Banned list{% endblock %}
+{% block dash_content %}
+<div class="page-title-row">
+  <div>
+    <p class="eyebrow">Moderation</p>
+    <h1>Banned list</h1>
+  </div>
+  <span class="badge {{ 'blocked' if banned else 'ok' }}">{{ banned|length }} accounts</span>
+</div>
 
-{% if saved == 'added' %}<div class="notice good">Account added to the banned list. Names feed the similarity check.</div>{% endif %}
-{% if saved == 'removed' %}<div class="notice good">Account removed from the banned list. Its banned hashes in this server are deleted.</div>{% endif %}
+{% if saved == 'added' %}<div class="notice good" role="status">Account added to the banned list. Names feed the similarity check.</div>{% endif %}
+{% if saved == 'removed' %}<div class="notice good" role="status">Account removed from the banned list. Its banned hashes in this server are deleted.</div>{% endif %}
 
 <section class="card">
   <h2>Add a manual ban</h2>
@@ -46,7 +51,8 @@
               <td class="small muted">{{ b.banned_at|dt }}</td>
               <td class="small muted">{{ b.banned_by or '-' }}</td>
               <td>
-                <form method="post" action="/dashboard/guild/{{ guild.id }}/banned/{{ b.discord_id }}/remove" class="inline-form">
+                <form method="post" action="/dashboard/guild/{{ guild.id }}/banned/{{ b.discord_id }}/remove" class="inline-form"
+                      data-confirm="Remove this account from the banned list? Its banned hashes in this server are deleted." data-confirm-label="Remove ban">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <button class="button small secondary" type="submit">Remove</button>
                 </form>
@@ -57,7 +63,7 @@
       </table>
     </div>
   {% else %}
-    <p class="muted">No banned accounts yet.</p>
+    <div class="empty-state">No banned accounts yet. Confirmed alt accounts and manual additions appear here.</div>
   {% endif %}
 </section>
 {% endblock %}

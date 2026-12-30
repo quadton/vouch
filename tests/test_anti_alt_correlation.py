@@ -84,17 +84,12 @@ def test_public_wifi_and_mobile_carrier_nat_suppress_network_correlation():
         assert result.network_suppressed is True
         assert result.decision == DECISION_LOW_RISK
         assert result.has_relation is False
-        assert not any(
-            e.evidence_type in ("network_exact_shared", "network_subnet_shared")
-            for e in result.evidence
-        )
+        assert not any(e.evidence_type in ("network_exact_shared", "network_subnet_shared") for e in result.evidence)
         assert any(e.evidence_type == "network_match_suppressed" for e in result.evidence)
 
 
 def test_shared_household_network_with_verified_member_is_review_not_block():
-    result = evaluate(
-        network_links=[network("exact_ip", status="verified", related_account_id=901)]
-    )
+    result = evaluate(network_links=[network("exact_ip", status="verified", related_account_id=901)])
     assert result.related_verified is True
     assert result.decision == DECISION_SUSPICIOUS
     assert result.requires_block is False
@@ -175,9 +170,7 @@ def test_weak_fingerprint_similarity_to_banned_account_does_not_block():
 
 def test_repeated_network_overlap_is_temporal_supporting_evidence_only():
     single = evaluate(network_links=[network("exact_ip", session_count=1, distinct_days=1)])
-    repeated = evaluate(
-        network_links=[network("exact_ip", session_count=3, distinct_days=3, status="banned")]
-    )
+    repeated = evaluate(network_links=[network("exact_ip", session_count=3, distinct_days=3, status="banned")])
     assert single.correlation_confidence < repeated.correlation_confidence
     assert single.temporal_recurrences <= 1
     assert repeated.temporal_recurrences >= 3
@@ -226,12 +219,14 @@ def test_expired_evidence_is_ignored_not_active():
     assert result.evidence == []
 
 
-def test_older_algorithm_version_evidence_is_manual_review_not_strong():
+def test_older_algorithm_version_evidence_alone_does_not_hold_clean_account():
     mismatch = evaluate(
         device_links=[device(0.15, source="version_mismatch", fingerprint_version="2", historical=True)]
     )
     assert mismatch.version_mismatch is True
-    assert mismatch.decision == DECISION_MANUAL_REVIEW
+    assert mismatch.decision == DECISION_LOW_RISK
+    assert mismatch.has_relation is False
+    assert mismatch.requires_review is False
     assert mismatch.requires_block is False
 
     legacy = evaluate(device_links=[device(0.85, source="legacy_exact", fingerprint_version="1")])

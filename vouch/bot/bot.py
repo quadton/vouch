@@ -12,6 +12,7 @@ Privacy rules for this process:
 - Personal verification URLs are never posted in public channels.
 - Logs never contain raw addresses, tokens, fingerprints or secrets.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -19,7 +20,9 @@ import datetime as dt
 import io
 import json
 import logging
+import signal
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -47,15 +50,21 @@ from vouch.logging_system import (
     is_alt_alert,
     normalize_log_categories,
 )
+from vouch.monitoring.logging_setup import configure_logging
+from vouch.monitoring.metrics import (
+    record_background_task_failure,
+    set_bot_health,
+)
+from vouch.monitoring.runtime import start_loop_lag_monitor
 from vouch.models import (
     STATUS_APPROVED,
     STATUS_BANNED,
     STATUS_BLOCKED,
     STATUS_REVIEW,
     ProfileCard,
+    effective_clean_pct,
 )
-from vouch.scoring import DEFAULT_WEIGHTS, SIGNAL_LABELS, merged_weights
-from vouch.verify_service import discord_account_created_at
+from vouch.scoring import DEFAULT_WEIGHTS, merged_weights
 
 log = logging.getLogger("vouch.bot")
 
@@ -234,12 +243,18 @@ class VerifyPanelView(discord.ui.View):
 
 def build_card_embed(card: dict) -> discord.Embed:
     verdict = card.get("verdict") or "review"
-    status = card.get("status") or ""
     color = {"pass": 0x22C55E, "review": 0xF59E0B, "block": 0xEF4444}.get(verdict, ACCENT)
     title = f"{BRAND} · Verification {card.get('verdict', 'result')}: {card.get('username') or card.get('discord_id')}"
     embed = discord.Embed(title=title[:256], color=color, timestamp=dt.datetime.now(dt.timezone.utc))
     embed.add_field(name="Discord ID", value=f"`{card.get('discord_id')}`", inline=True)
-    embed.add_field(name="Clean", value=f"**{card.get('clean_pct', 0)}%** ({card.get('points', 0)} points)", inline=True)
+    display_pct = effective_clean_pct(
+        card.get("clean_pct", 0),
+        status=str(card.get("status") or verdict),
+        points=card.get("points", 0),
+    )
+    embed.add_field(
+        name="Clean", value=f"**{display_pct}%** ({card.get('points', 0)} points)", inline=True
+    )
     embed.add_field(name="Account age", value=f"{float(card.get('account_age_days') or 0):.1f} days", inline=True)
     embed.add_field(name="Avatar", value=str(card.get("avatar_status") or "unknown"), inline=True)
     join = str(card.get("join_method") or "unknown")
@@ -273,9 +288,44 @@ def build_card_embed(card: dict) -> discord.Embed:
     return embed
 
 
+ALT_ALERT_SIGNAL_KEYS = frozenset(
+    {
+        "ip_match_banned",
+        "subnet_match_banned",
+        "fingerprint_match_banned",
+        "ip_match_verified",
+        "subnet_match_verified",
+        "fingerprint_match_verified",
+        "ip_match_pending",
+        "fingerprint_match_pending",
+        "name_similarity_banned",
+    }
+)
+ALT_ALERT_REASON_MARKERS = (
+    "account evidence",
+    "linked to an existing account",
+    "weak network or name evidence",
+)
+
+
 def card_is_alt_alert(card: dict, status: str) -> bool:
-    """True when a verification result is not approved and needs alert roles."""
-    return status != STATUS_APPROVED
+    """True only when a non-approved result has actual alt evidence."""
+    status_text = str(status or "")
+    if status_text == STATUS_APPROVED:
+        return False
+    if status_text == STATUS_BANNED:
+        return True
+    card = card or {}
+    signals = card.get("signals") or []
+    if any(
+        isinstance(item, dict) and str(item.get("key") or "") in ALT_ALERT_SIGNAL_KEYS
+        for item in signals
+    ):
+        return True
+    if card.get("linked_accounts"):
+        return True
+    reason = str(card.get("review_reason") or "").lower()
+    return any(marker in reason for marker in ALT_ALERT_REASON_MARKERS)
 
 
 async def _avatar_bytes(member: Any) -> bytes | None:
@@ -300,8 +350,14 @@ async def build_profile_file(
     member_since: Any = None,
 ) -> discord.File:
     avatar = await _avatar_bytes(member) if member is not None else None
+    display_card = dict(card)
+    display_card["clean_pct"] = effective_clean_pct(
+        card.get("clean_pct", 100),
+        status=str(status or card.get("status") or card.get("verdict") or ""),
+        points=card.get("points", 0),
+    )
     png = render_profile_card(
-        card,
+        display_card,
         view=view,
         avatar_bytes=avatar,
         guild_name=guild_name,
@@ -327,6 +383,8 @@ class VouchBot(commands.Bot):
         self.settings = settings
         self.repo = repo
         self.invite_cache: dict[int, dict[str, int]] = {}
+        self.instance_id = f"bot-{uuid.uuid4().hex[:12]}"
+        self._monitoring_tasks: list[asyncio.Task] = []
 
     async def setup_hook(self) -> None:
         self.tree.add_command(vouch_group)
@@ -337,15 +395,62 @@ class VouchBot(commands.Bot):
             log.exception("Slash command sync failed; commands may still work in old guilds")
         self.apply_decisions.start()
         self.cleanup_worker.start()
+        self._monitoring_tasks = [
+            start_loop_lag_monitor(0.5),
+            asyncio.create_task(self._heartbeat_loop(), name="bot-heartbeat"),
+        ]
+
+    async def _heartbeat_loop(self) -> None:
+        """Publish a real bot heartbeat and gateway latency for monitoring."""
+        while True:
+            try:
+                latency = getattr(self, "latency", None)
+                latency_ms = round(float(latency) * 1000.0, 2) if latency is not None and latency == latency else None
+                set_bot_health(
+                    bool(self.is_ready()), float(latency) if latency == latency and latency is not None else None
+                )
+                await self.repo.record_bot_heartbeat(self.instance_id, len(self.guilds), latency_ms)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                record_background_task_failure("bot_heartbeat")
+                log.exception("bot_heartbeat_failed", error_type=type(exc).__name__)
+            await asyncio.sleep(30)
+
+    async def on_disconnect(self) -> None:
+        set_bot_health(False)
+
+    async def on_resumed(self) -> None:
+        set_bot_health(True, getattr(self, "latency", None))
+
+    async def close(self) -> None:
+        tasks = list(getattr(self, "_monitoring_tasks", []))
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._monitoring_tasks = []
+        set_bot_health(False)
+        try:
+            self.apply_decisions.cancel()
+            self.cleanup_worker.cancel()
+        except Exception:
+            pass
+        log.info("bot_shutdown", instance_id=self.instance_id)
+        await super().close()
 
     async def on_ready(self) -> None:
         log.info("CTA Verification bot online as %s (%s)", self.user, getattr(self.user, "id", "?"))
         for guild in self.guilds:
             try:
-                await self.repo.ensure_guild(guild.id, guild.name, {
-                    "hash_retention_days": self.settings.hash_retention_days,
-                    "review_retention_days": self.settings.review_retention_days,
-                })
+                await self.repo.ensure_guild(
+                    guild.id,
+                    guild.name,
+                    {
+                        "hash_retention_days": self.settings.hash_retention_days,
+                        "review_retention_days": self.settings.review_retention_days,
+                    },
+                )
             except Exception:
                 log.exception("Could not register guild %s", guild.id)
             await self.refresh_invites(guild)
@@ -389,10 +494,14 @@ class VouchBot(commands.Bot):
     async def on_member_join(self, member: discord.Member) -> None:
         guild = member.guild
         try:
-            guild_row = await self.repo.ensure_guild(guild.id, guild.name, {
-                "hash_retention_days": self.settings.hash_retention_days,
-                "review_retention_days": self.settings.review_retention_days,
-            })
+            guild_row = await self.repo.ensure_guild(
+                guild.id,
+                guild.name,
+                {
+                    "hash_retention_days": self.settings.hash_retention_days,
+                    "review_retention_days": self.settings.review_retention_days,
+                },
+            )
             if not guild_row.get("verified_role_id"):
                 return
             verified_role = guild.get_role(int(guild_row["verified_role_id"]))
@@ -415,9 +524,7 @@ class VouchBot(commands.Bot):
         join_method: str,
         notify: bool = True,
     ) -> str:
-        return await issue_verify_link(
-            self.settings, self.repo, guild, member, invite_code, join_method, notify=notify
-        )
+        return await issue_verify_link(self.settings, self.repo, guild, member, invite_code, join_method, notify=notify)
 
     @tasks.loop(seconds=POLL_SECONDS)
     async def apply_decisions(self) -> None:
@@ -435,6 +542,7 @@ class VouchBot(commands.Bot):
         try:
             pending = await self.repo.pending_role_grants()
         except Exception:
+            record_background_task_failure("apply_grants")
             log.exception("pending_role_grants failed")
             return
         for row in pending:
@@ -460,9 +568,14 @@ class VouchBot(commands.Bot):
                     except Exception:
                         pass
                     await emit_event(
-                        self.repo, guild.id, "admin.roles_changed",
-                        dedupe_key=f"grant:{row['id']}", user_id=int(row["discord_id"]),
-                        decision="verified role granted", risk="low", detection="role_grant",
+                        self.repo,
+                        guild.id,
+                        "admin.roles_changed",
+                        dedupe_key=f"grant:{row['id']}",
+                        user_id=int(row["discord_id"]),
+                        decision="verified role granted",
+                        risk="low",
+                        detection="role_grant",
                         summary=f"Verified role granted in {guild.name}",
                     )
                 await self.repo.mark_role_applied(row["id"])
@@ -475,6 +588,7 @@ class VouchBot(commands.Bot):
         try:
             pending = await self.repo.pending_ban_applications()
         except Exception:
+            record_background_task_failure("apply_bans")
             log.exception("pending_ban_applications failed")
             return
         for row in pending:
@@ -484,7 +598,11 @@ class VouchBot(commands.Bot):
                     continue
                 reason = str(row.get("decision_note") or "Confirmed alt account")[:400]
                 try:
-                    await guild.ban(discord.Object(id=int(row["discord_id"])), reason=f"CTA Verification: {reason}", delete_message_seconds=0)
+                    await guild.ban(
+                        discord.Object(id=int(row["discord_id"])),
+                        reason=f"CTA Verification: {reason}",
+                        delete_message_seconds=0,
+                    )
                 except discord.NotFound:
                     pass
                 except discord.Forbidden:
@@ -498,6 +616,7 @@ class VouchBot(commands.Bot):
         try:
             flags = await self.repo.flags_pending_role_removal()
         except Exception:
+            record_background_task_failure("apply_flag_role_removals")
             log.exception("flags_pending_role_removal failed")
             return
         for flag in flags:
@@ -517,7 +636,9 @@ class VouchBot(commands.Bot):
                 if member is None:
                     continue
                 if role in member.roles:
-                    await member.remove_roles(role, reason=f"CTA Verification: flagged linked account ({flag.get('reason', '')})")
+                    await member.remove_roles(
+                        role, reason=f"CTA Verification: flagged linked account ({flag.get('reason', '')})"
+                    )
                 await self.repo.mark_flag_role_removed(flag["id"])
             except discord.Forbidden:
                 log.error("Missing permission to remove role in guild %s", flag["guild_id"])
@@ -528,6 +649,7 @@ class VouchBot(commands.Bot):
         try:
             pending = await self.repo.pending_log_posts()
         except Exception:
+            record_background_task_failure("post_logs")
             log.exception("pending_log_posts failed")
             return
         for row in pending:
@@ -565,6 +687,7 @@ class VouchBot(commands.Bot):
         try:
             pending = await self.repo.pending_log_events()
         except Exception:
+            record_background_task_failure("deliver_log_events")
             log.exception("pending_log_events failed")
             return
         for row in pending:
@@ -617,6 +740,7 @@ class VouchBot(commands.Bot):
             if any(counts.values()):
                 log.info("Cleanup: %s", counts)
         except Exception:
+            record_background_task_failure("cleanup")
             log.exception("Cleanup failed")
 
     @cleanup_worker.before_loop
@@ -630,12 +754,24 @@ class VouchBot(commands.Bot):
 # ---------------------------------------------------------------------------
 
 vouch_group = app_commands.Group(name="cta", description="CTA Verification controls")
-verification_group = app_commands.Group(name="verification", description="Verification setup, panels and statistics", parent=vouch_group)
-security_group = app_commands.Group(name="security", description="Security rules, blocked users and exemptions", parent=vouch_group)
-logging_group = app_commands.Group(name="logging", description="Event logging channels, categories and retention", parent=vouch_group)
-logs_group = app_commands.Group(name="logs", description="Ping roles in the log channel when an alt is detected", parent=vouch_group)
-config_group = app_commands.Group(name="config", description="Server configuration, import, export and history", parent=vouch_group)
-profile_group = app_commands.Group(name="profile", description="Profile cards and verification history", parent=vouch_group)
+verification_group = app_commands.Group(
+    name="verification", description="Verification setup, panels and statistics", parent=vouch_group
+)
+security_group = app_commands.Group(
+    name="security", description="Security rules, blocked users and exemptions", parent=vouch_group
+)
+logging_group = app_commands.Group(
+    name="logging", description="Event logging channels, categories and retention", parent=vouch_group
+)
+logs_group = app_commands.Group(
+    name="logs", description="Ping roles in the log channel when an alt is detected", parent=vouch_group
+)
+config_group = app_commands.Group(
+    name="config", description="Server configuration, import, export and history", parent=vouch_group
+)
+profile_group = app_commands.Group(
+    name="profile", description="Profile cards and verification history", parent=vouch_group
+)
 
 
 async def _error(interaction: discord.Interaction, message: str) -> None:
@@ -669,7 +805,9 @@ def _is_moderator(member: Any) -> bool:
     )
 
 
-async def _guild_configured(interaction: discord.Interaction, guild: discord.Guild) -> tuple[VouchBot, dict[str, Any]] | tuple[None, None]:
+async def _guild_configured(
+    interaction: discord.Interaction, guild: discord.Guild
+) -> tuple[VouchBot, dict[str, Any]] | tuple[None, None]:
     bot: VouchBot = interaction.client  # type: ignore[assignment]
     row = await bot.repo.get_guild(guild.id)
     if not row or not row.get("verified_role_id"):
@@ -720,7 +858,9 @@ async def _audit(
 class ConfirmView(discord.ui.View):
     """Two-button confirmation prompt for destructive commands."""
 
-    def __init__(self, action: Callable[[discord.Interaction], Awaitable[None]], *, confirm_label: str = "Confirm") -> None:
+    def __init__(
+        self, action: Callable[[discord.Interaction], Awaitable[None]], *, confirm_label: str = "Confirm"
+    ) -> None:
         super().__init__(timeout=60)
         self.action = action
         confirm = discord.ui.Button(label=confirm_label, style=discord.ButtonStyle.danger)
@@ -793,7 +933,9 @@ async def autocomplete_blocked(interaction: discord.Interaction, current: str) -
 # ---------------------------------------------------------------------------
 
 
-@verification_group.command(name="setup", description="Set the verified role, verification channel and optional log channel")
+@verification_group.command(
+    name="setup", description="Set the verified role, verification channel and optional log channel"
+)
 @app_commands.describe(
     role="Role granted after a member passes verification",
     channel="Channel for verification notices and the panel",
@@ -810,17 +952,28 @@ async def vouch_setup(
     if guild is None:
         return
     bot: VouchBot = interaction.client  # type: ignore[assignment]
-    await bot.repo.ensure_guild(guild.id, guild.name, {
-        "hash_retention_days": bot.settings.hash_retention_days,
-        "review_retention_days": bot.settings.review_retention_days,
-    })
+    await bot.repo.ensure_guild(
+        guild.id,
+        guild.name,
+        {
+            "hash_retention_days": bot.settings.hash_retention_days,
+            "review_retention_days": bot.settings.review_retention_days,
+        },
+    )
     fields = {
         "verified_role_id": role.id,
         "verification_channel_id": channel.id,
         "log_channel_id": logs.id if logs else None,
     }
     await bot.repo.update_guild(guild.id, fields)
-    await _audit(bot, guild, interaction.user, "settings.updated", event_type="admin.roles_changed", details={"changed": sorted(fields.keys())})
+    await _audit(
+        bot,
+        guild,
+        interaction.user,
+        "settings.updated",
+        event_type="admin.roles_changed",
+        details={"changed": sorted(fields.keys())},
+    )
     embed = discord.Embed(
         title=f"{BRAND} · Setup complete",
         description="Members now see a Verify button. Links are sent privately only.",
@@ -834,15 +987,25 @@ async def vouch_setup(
         value="Run `/cta verification panel` in your verify channel. Then check `/cta verification test`.",
         inline=False,
     )
-    await interaction.response.send_message(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    await interaction.response.send_message(
+        embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
+    )
     if logs is not None:
         try:
-            await logs.send(embed=discord.Embed(title=f"{BRAND} · Logging connected", description=f"Decision cards and security events will appear here. Set up by {interaction.user.mention}.", color=ACCENT))
+            await logs.send(
+                embed=discord.Embed(
+                    title=f"{BRAND} · Logging connected",
+                    description=f"Decision cards and security events will appear here. Set up by {interaction.user.mention}.",
+                    color=ACCENT,
+                )
+            )
         except Exception:
             pass
 
 
-@verification_group.command(name="panel", description="Post a verification panel with a persistent Verify button in this channel")
+@verification_group.command(
+    name="panel", description="Post a verification panel with a persistent Verify button in this channel"
+)
 @app_commands.default_permissions(manage_guild=True)
 async def vouch_panel(interaction: discord.Interaction):
     guild = await _require_manage(interaction)
@@ -863,10 +1026,21 @@ async def vouch_panel(interaction: discord.Interaction):
         await channel.send(embed=embed, view=view)
     except discord.HTTPException:
         log.exception("Could not post verification panel in guild %s", guild.id)
-        await interaction.response.send_message("Could not post the panel in this channel. Check my Send Messages permission.", ephemeral=True)
+        await interaction.response.send_message(
+            "Could not post the panel in this channel. Check my Send Messages permission.", ephemeral=True
+        )
         return
-    await _audit(bot, guild, interaction.user, "panel.created", event_type="admin.panel_created", details={"channel_id": getattr(channel, "id", None)})
-    await interaction.response.send_message("Verification panel posted. Members get their link in a private reply.", ephemeral=True)
+    await _audit(
+        bot,
+        guild,
+        interaction.user,
+        "panel.created",
+        event_type="admin.panel_created",
+        details={"channel_id": getattr(channel, "id", None)},
+    )
+    await interaction.response.send_message(
+        "Verification panel posted. Members get their link in a private reply.", ephemeral=True
+    )
 
 
 @verification_group.command(name="link", description="Send a new private verification link to one member")
@@ -895,7 +1069,11 @@ async def vouch_link(interaction: discord.Interaction, member: discord.Member):
 
 
 @verification_group.command(name="requirements", description="Set account-age and score requirements for this server")
-@app_commands.describe(min_account_age_days="Minimum Discord account age in days (0 turns it off)", review_threshold="Points for moderator review", block_threshold="Points to block")
+@app_commands.describe(
+    min_account_age_days="Minimum Discord account age in days (0 turns it off)",
+    review_threshold="Points for moderator review",
+    block_threshold="Points to block",
+)
 @app_commands.default_permissions(manage_guild=True)
 async def vouch_requirements(
     interaction: discord.Interaction,
@@ -925,9 +1103,15 @@ async def vouch_requirements(
         await _error(interaction, "Give at least one value to change.")
         return
     await bot.repo.update_guild(guild.id, fields)
-    await _audit(bot, guild, interaction.user, "settings.security_updated", event_type="admin.security_changed", details=fields)
+    await _audit(
+        bot, guild, interaction.user, "settings.security_updated", event_type="admin.security_changed", details=fields
+    )
     embed = discord.Embed(title=f"{BRAND} · Requirements updated", color=ACCENT)
-    embed.add_field(name="Minimum account age", value=f"{fields.get('min_account_age_days', row.get('min_account_age_days', 0))} days", inline=True)
+    embed.add_field(
+        name="Minimum account age",
+        value=f"{fields.get('min_account_age_days', row.get('min_account_age_days', 0))} days",
+        inline=True,
+    )
     embed.add_field(name="Review at", value=f"{new_review} points", inline=True)
     embed.add_field(name="Block at", value=f"{new_block} points", inline=True)
     embed.set_footer(text="Confirmed VPN, proxy and Tor connections are always rejected immediately.")
@@ -949,7 +1133,9 @@ async def vouch_stats(interaction: discord.Interaction):
     review = counts.get(STATUS_REVIEW, 0)
     blocked = counts.get(STATUS_BLOCKED, 0) + counts.get(STATUS_BANNED, 0)
     rate = f"{(approved / total * 100):.1f}%" if total else "0%"
-    log_counts = await bot.repo.count_log_events_by_type(guild.id) if hasattr(bot.repo, "count_log_events_by_type") else {}
+    log_counts = (
+        await bot.repo.count_log_events_by_type(guild.id) if hasattr(bot.repo, "count_log_events_by_type") else {}
+    )
     security_total = sum(v for k, v in log_counts.items() if k.startswith("security."))
     embed = discord.Embed(title=f"{BRAND} · Verification statistics", color=ACCENT)
     embed.add_field(name="Total attempts", value=str(total), inline=True)
@@ -965,12 +1151,16 @@ async def vouch_stats(interaction: discord.Interaction):
 @verification_group.command(name="attempts", description="Show recent verification attempts for a member")
 @app_commands.describe(member="Member to inspect", limit="Number of recent attempts (1-15)")
 @app_commands.default_permissions(manage_guild=True)
-async def vouch_attempts(interaction: discord.Interaction, member: discord.Member, limit: app_commands.Range[int, 1, 15] = 5):
+async def vouch_attempts(
+    interaction: discord.Interaction, member: discord.Member, limit: app_commands.Range[int, 1, 15] = 5
+):
     guild = await _require_manage(interaction)
     if guild is None:
         return
     bot: VouchBot = interaction.client  # type: ignore[assignment]
-    rows = [r for r in await bot.repo.list_verifications_by_discord(member.id, limit=50) if int(r["guild_id"]) == guild.id][:int(limit)]
+    rows = [
+        r for r in await bot.repo.list_verifications_by_discord(member.id, limit=50) if int(r["guild_id"]) == guild.id
+    ][: int(limit)]
     embed = discord.Embed(title=f"{BRAND} · Verification attempts", color=ACCENT)
     if not rows:
         embed.description = "No verification attempts found for this member."
@@ -978,7 +1168,9 @@ async def vouch_attempts(interaction: discord.Interaction, member: discord.Membe
         lines = []
         for r in rows:
             when = r.get("created_at")
-            when_text = when.strftime("%d %b %Y %H:%M UTC") if isinstance(when, dt.datetime) else str(when or "unknown")[:16]
+            when_text = (
+                when.strftime("%d %b %Y %H:%M UTC") if isinstance(when, dt.datetime) else str(when or "unknown")[:16]
+            )
             code = f" · {r.get('rejection_code')}" if r.get("rejection_code") else ""
             lines.append(f"• `{str(r['id'])[:8]}` {when_text} · **{r.get('status')}** · {r.get('points', 0)} pts{code}")
         embed.description = "\n".join(lines)[:4000]
@@ -1000,17 +1192,39 @@ async def vouch_test(interaction: discord.Interaction):
     if role is not None:
         me = guild.me
         top_ok = me is not None and getattr(me, "top_role", None) is not None and me.top_role.position > role.position
-        checks.append(("Role order", top_ok, "My role is above the verified role" if top_ok else "Move my bot role above the verified role"))
+        checks.append(
+            (
+                "Role order",
+                top_ok,
+                "My role is above the verified role" if top_ok else "Move my bot role above the verified role",
+            )
+        )
     channel = guild.get_channel(int(row["verification_channel_id"])) if row.get("verification_channel_id") else None
-    checks.append(("Verification channel", isinstance(channel, discord.TextChannel), channel.mention if channel else "Channel not found"))
+    checks.append(
+        (
+            "Verification channel",
+            isinstance(channel, discord.TextChannel),
+            channel.mention if channel else "Channel not found",
+        )
+    )
     log_channel = guild.get_channel(int(row["log_channel_id"])) if row.get("log_channel_id") else None
-    checks.append(("Log channel", isinstance(log_channel, discord.TextChannel), log_channel.mention if log_channel else "Log channel not set (logs will not be delivered)"))
+    checks.append(
+        (
+            "Log channel",
+            isinstance(log_channel, discord.TextChannel),
+            log_channel.mention if log_channel else "Log channel not set (logs will not be delivered)",
+        )
+    )
     cats = normalize_log_categories(row.get("log_categories"))
-    checks.append(("Log categories", any(cats.values()), ", ".join(k for k, v in cats.items() if v) or "All categories disabled"))
+    checks.append(
+        ("Log categories", any(cats.values()), ", ".join(k for k, v in cats.items() if v) or "All categories disabled")
+    )
     embed = discord.Embed(title=f"{BRAND} · Configuration test", color=ACCENT)
     embed.description = "\n".join(f"{'✅' if ok else '⚠️'} **{name}** — {detail}" for name, ok, detail in checks)[:4000]
     embed.set_footer(text="Run /cta logging test to send a test event to the log channel.")
-    await interaction.response.send_message(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    await interaction.response.send_message(
+        embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1028,18 +1242,29 @@ async def vouch_security_overview(interaction: discord.Interaction):
     if bot is None or row is None:
         return
     counts = await bot.repo.count_by_status(guild.id)
-    log_counts = await bot.repo.count_log_events_by_type(guild.id) if hasattr(bot.repo, "count_log_events_by_type") else {}
+    log_counts = (
+        await bot.repo.count_log_events_by_type(guild.id) if hasattr(bot.repo, "count_log_events_by_type") else {}
+    )
     bans = await bot.repo.list_banned(guild.id, limit=200)
     exemptions = await bot.repo.list_exemptions(guild.id, limit=200) if hasattr(bot.repo, "list_exemptions") else []
     embed = discord.Embed(title=f"{BRAND} · Security overview", color=ACCENT)
     embed.add_field(name="Immediate rejection", value="VPN, proxy and Tor: **on**", inline=True)
     embed.add_field(name="Minimum account age", value=f"{row.get('min_account_age_days', 0)} days", inline=True)
-    embed.add_field(name="Thresholds", value=f"review {row.get('review_threshold')} / block {row.get('block_threshold')}", inline=True)
+    embed.add_field(
+        name="Thresholds",
+        value=f"review {row.get('review_threshold')} / block {row.get('block_threshold')}",
+        inline=True,
+    )
     embed.add_field(name="Review queue", value=str(counts.get(STATUS_REVIEW, 0)), inline=True)
-    embed.add_field(name="Blocked / banned", value=str(counts.get(STATUS_BLOCKED, 0) + counts.get(STATUS_BANNED, 0)), inline=True)
+    embed.add_field(
+        name="Blocked / banned", value=str(counts.get(STATUS_BLOCKED, 0) + counts.get(STATUS_BANNED, 0)), inline=True
+    )
     embed.add_field(name="Blocked list", value=str(len(bans)), inline=True)
     embed.add_field(name="Exemptions", value=str(len(exemptions)), inline=True)
-    detections = ", ".join(f"{k.split('.')[-1]}: {v}" for k, v in sorted(log_counts.items()) if k.startswith("security.")) or "None yet"
+    detections = (
+        ", ".join(f"{k.split('.')[-1]}: {v}" for k, v in sorted(log_counts.items()) if k.startswith("security."))
+        or "None yet"
+    )
     embed.add_field(name="Detections", value=detections[:1024], inline=False)
     await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -1055,8 +1280,19 @@ async def vouch_security_age(interaction: discord.Interaction, days: app_command
     if bot is None or row is None:
         return
     await bot.repo.update_guild(guild.id, {"min_account_age_days": int(days)})
-    await _audit(bot, guild, interaction.user, "settings.age_updated", event_type="admin.security_changed", details={"min_account_age_days": int(days)})
-    text = "Account-age restriction is now **off**." if days == 0 else f"Accounts younger than **{days} days** are rejected immediately."
+    await _audit(
+        bot,
+        guild,
+        interaction.user,
+        "settings.age_updated",
+        event_type="admin.security_changed",
+        details={"min_account_age_days": int(days)},
+    )
+    text = (
+        "Account-age restriction is now **off**."
+        if days == 0
+        else f"Accounts younger than **{days} days** are rejected immediately."
+    )
     await interaction.response.send_message(f"{BRAND}: {text}", ephemeral=True)
 
 
@@ -1081,7 +1317,9 @@ async def vouch_security_detection(
         return
     fields = {"review_threshold": new_review, "block_threshold": new_block}
     await bot.repo.update_guild(guild.id, fields)
-    await _audit(bot, guild, interaction.user, "settings.detection_updated", event_type="admin.security_changed", details=fields)
+    await _audit(
+        bot, guild, interaction.user, "settings.detection_updated", event_type="admin.security_changed", details=fields
+    )
     await interaction.response.send_message(
         f"{BRAND}: suspicious-account detection set to review at **{new_review}** points and block at **{new_block}** points. Confirmed VPN, proxy and Tor connections are always rejected.",
         ephemeral=True,
@@ -1126,14 +1364,19 @@ async def vouch_blocked_list(interaction: discord.Interaction):
     if not rows:
         embed.description = "The blocked list is empty."
     else:
-        lines = [f"• `{r['discord_id']}` {r.get('username') or 'unknown'} — {str(r.get('reason') or 'no reason')[:80]}" for r in rows]
+        lines = [
+            f"• `{r['discord_id']}` {r.get('username') or 'unknown'} — {str(r.get('reason') or 'no reason')[:80]}"
+            for r in rows
+        ]
         embed.description = "\n".join(lines)[:4000]
         embed.set_footer(text=f"Showing {len(rows)} recent entries. Manage all entries in the dashboard.")
     await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
 @security_group.command(name="block-add", description="Add a Discord user to the blocked list")
-@app_commands.describe(user_id="Discord user ID to block", username="Username for matching", reason="Reason for the block")
+@app_commands.describe(
+    user_id="Discord user ID to block", username="Username for matching", reason="Reason for the block"
+)
 @app_commands.default_permissions(manage_guild=True)
 async def vouch_blocked_add(
     interaction: discord.Interaction,
@@ -1148,8 +1391,19 @@ async def vouch_blocked_add(
         await _error(interaction, "The user ID must be a number. Right-click a user with Developer Mode on to copy it.")
         return
     bot: VouchBot = interaction.client  # type: ignore[assignment]
-    await bot.repo.add_banned_account(guild.id, int(user_id), username.strip()[:100], "", reason, int(interaction.user.id))
-    await _audit(bot, guild, interaction.user, "banned.added", event_type="admin.moderator_action", details={"discord_id": user_id, "username": username, "reason": reason}, target_type="discord_user", target_id=str(user_id))
+    await bot.repo.add_banned_account(
+        guild.id, int(user_id), username.strip()[:100], "", reason, int(interaction.user.id)
+    )
+    await _audit(
+        bot,
+        guild,
+        interaction.user,
+        "banned.added",
+        event_type="admin.moderator_action",
+        details={"discord_id": user_id, "username": username, "reason": reason},
+        target_type="discord_user",
+        target_id=str(user_id),
+    )
     await interaction.response.send_message(f"{BRAND}: added `{user_id}` to the blocked list.", ephemeral=True)
 
 
@@ -1169,7 +1423,16 @@ async def vouch_blocked_remove(interaction: discord.Interaction, user_id: str):
 
     async def do_remove(confirm_interaction: discord.Interaction) -> None:
         await bot.repo.remove_banned(guild.id, target_id)
-        await _audit(bot, guild, confirm_interaction.user, "banned.removed", event_type="admin.moderator_action", details={"discord_id": target_id}, target_type="discord_user", target_id=str(target_id))
+        await _audit(
+            bot,
+            guild,
+            confirm_interaction.user,
+            "banned.removed",
+            event_type="admin.moderator_action",
+            details={"discord_id": target_id},
+            target_type="discord_user",
+            target_id=str(target_id),
+        )
 
     await interaction.response.send_message(
         f"Remove `{target_id}` from the blocked list? Banned hashes for this user are also deleted.",
@@ -1190,7 +1453,10 @@ async def vouch_exemption_list(interaction: discord.Interaction):
     if not rows:
         embed.description = "No exemptions. All members go through verification checks."
     else:
-        lines = [f"• `{r['discord_id']}` {r.get('username') or 'unknown'} — {str(r.get('reason') or 'no reason')[:80]}" for r in rows]
+        lines = [
+            f"• `{r['discord_id']}` {r.get('username') or 'unknown'} — {str(r.get('reason') or 'no reason')[:80]}"
+            for r in rows
+        ]
         embed.description = "\n".join(lines)[:4000]
     await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -1198,7 +1464,9 @@ async def vouch_exemption_list(interaction: discord.Interaction):
 @security_group.command(name="exempt-add", description="Exempt a member from automatic verification checks")
 @app_commands.describe(member="Member to exempt", reason="Why this member is exempt")
 @app_commands.default_permissions(manage_guild=True)
-async def vouch_exemption_add(interaction: discord.Interaction, member: discord.Member, reason: app_commands.Range[str, 1, 300] = "Trusted member"):
+async def vouch_exemption_add(
+    interaction: discord.Interaction, member: discord.Member, reason: app_commands.Range[str, 1, 300] = "Trusted member"
+):
     guild = await _require_manage(interaction)
     if guild is None:
         return
@@ -1207,7 +1475,16 @@ async def vouch_exemption_add(interaction: discord.Interaction, member: discord.
         return
     bot: VouchBot = interaction.client  # type: ignore[assignment]
     await bot.repo.add_exemption(guild.id, member.id, str(member), reason, int(interaction.user.id))
-    await _audit(bot, guild, interaction.user, "exemption.created", event_type="admin.exemption_created", details={"discord_id": member.id, "username": str(member), "reason": reason}, target_type="discord_user", target_id=str(member.id))
+    await _audit(
+        bot,
+        guild,
+        interaction.user,
+        "exemption.created",
+        event_type="admin.exemption_created",
+        details={"discord_id": member.id, "username": str(member), "reason": reason},
+        target_type="discord_user",
+        target_id=str(member.id),
+    )
     await interaction.response.send_message(
         f"{BRAND}: {member.mention} is exempt from automatic checks. Confirmed prohibited connections can still be rejected.",
         ephemeral=True,
@@ -1226,9 +1503,20 @@ async def vouch_exemption_remove(interaction: discord.Interaction, member: disco
 
     async def do_remove(confirm_interaction: discord.Interaction) -> None:
         removed = await bot.repo.remove_exemption(guild.id, member.id)
-        await _audit(bot, guild, confirm_interaction.user, "exemption.removed", event_type="admin.exemption_removed", details={"discord_id": member.id, "removed": removed}, target_type="discord_user", target_id=str(member.id))
+        await _audit(
+            bot,
+            guild,
+            confirm_interaction.user,
+            "exemption.removed",
+            event_type="admin.exemption_removed",
+            details={"discord_id": member.id, "removed": removed},
+            target_type="discord_user",
+            target_id=str(member.id),
+        )
         if not removed:
-            await confirm_interaction.edit_original_response(content=f"{member} had no exemption. Nothing changed.", view=None)
+            await confirm_interaction.edit_original_response(
+                content=f"{member} had no exemption. Nothing changed.", view=None
+            )
 
     await interaction.response.send_message(
         f"Remove the verification exemption for {member.mention}?",
@@ -1262,8 +1550,19 @@ async def vouch_logging_channel(interaction: discord.Interaction, channel: disco
         )
         return
     await bot.repo.update_guild(guild.id, {"log_channel_id": channel.id})
-    await _audit(bot, guild, interaction.user, "settings.log_channel_updated", event_type="admin.logging_changed", details={"log_channel_id": channel.id})
-    await interaction.response.send_message(f"{BRAND}: log channel set to {channel.mention}.", ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    await _audit(
+        bot,
+        guild,
+        interaction.user,
+        "settings.log_channel_updated",
+        event_type="admin.logging_changed",
+        details={"log_channel_id": channel.id},
+    )
+    await interaction.response.send_message(
+        f"{BRAND}: log channel set to {channel.mention}.",
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
 
 
 @logs_group.command(name="config", description="Choose up to four roles to ping when an alt is detected")
@@ -1311,8 +1610,12 @@ async def vouch_logs_config(
     security_settings["alt_alert_role_ids"] = role_ids
     await bot.repo.update_guild(guild.id, {"security_settings": security_settings})
     await _audit(
-        bot, guild, interaction.user, "settings.alt_alert_roles_updated",
-        event_type="admin.logging_changed", details={"alt_alert_role_ids": role_ids},
+        bot,
+        guild,
+        interaction.user,
+        "settings.alt_alert_roles_updated",
+        event_type="admin.logging_changed",
+        details={"alt_alert_role_ids": role_ids},
     )
     role_text = ", ".join(f"<@&{rid}>" for rid in role_ids) if role_ids else "none"
     await interaction.response.send_message(
@@ -1323,7 +1626,9 @@ async def vouch_logs_config(
 
 
 @logging_group.command(name="categories", description="Turn log event categories on or off")
-@app_commands.describe(verification="Log verification events", security="Log security events", admin="Log administrative events")
+@app_commands.describe(
+    verification="Log verification events", security="Log security events", admin="Log administrative events"
+)
 @app_commands.default_permissions(manage_guild=True)
 async def vouch_logging_categories(
     interaction: discord.Interaction,
@@ -1348,7 +1653,14 @@ async def vouch_logging_categories(
         return
     current.update(changed)
     await bot.repo.update_guild(guild.id, {"log_categories": current})
-    await _audit(bot, guild, interaction.user, "settings.log_categories_updated", event_type="admin.logging_changed", details=current)
+    await _audit(
+        bot,
+        guild,
+        interaction.user,
+        "settings.log_categories_updated",
+        event_type="admin.logging_changed",
+        details=current,
+    )
     await interaction.response.send_message(
         f"{BRAND}: log categories — " + ", ".join(f"{k}: {'on' if v else 'off'}" for k, v in current.items()),
         ephemeral=True,
@@ -1366,7 +1678,14 @@ async def vouch_logging_retention(interaction: discord.Interaction, days: app_co
     if bot is None or row is None:
         return
     await bot.repo.update_guild(guild.id, {"log_retention_days": int(days)})
-    await _audit(bot, guild, interaction.user, "settings.log_retention_updated", event_type="admin.logging_changed", details={"log_retention_days": int(days)})
+    await _audit(
+        bot,
+        guild,
+        interaction.user,
+        "settings.log_retention_updated",
+        event_type="admin.logging_changed",
+        details={"log_retention_days": int(days)},
+    )
     await interaction.response.send_message(f"{BRAND}: log events are kept for **{days}** days.", ephemeral=True)
 
 
@@ -1397,14 +1716,20 @@ async def vouch_logging_test(interaction: discord.Interaction):
     except discord.Forbidden:
         await _error(interaction, f"I cannot send messages in {channel.mention}. Check my permissions.")
         return
-    await interaction.response.send_message(f"{BRAND}: test event sent to {channel.mention}.", ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    await interaction.response.send_message(
+        f"{BRAND}: test event sent to {channel.mention}.",
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
 
 
 @logging_group.command(name="events", description="Show recent structured log events")
 @app_commands.describe(category="Filter by category", limit="How many events to show (1-20)")
 @app_commands.autocomplete(category=autocomplete_log_category)
 @app_commands.default_permissions(manage_guild=True)
-async def vouch_logging_events(interaction: discord.Interaction, category: str | None = None, limit: app_commands.Range[int, 1, 20] = 10):
+async def vouch_logging_events(
+    interaction: discord.Interaction, category: str | None = None, limit: app_commands.Range[int, 1, 20] = 10
+):
     guild = await _require_manage(interaction)
     if guild is None:
         return
@@ -1412,7 +1737,11 @@ async def vouch_logging_events(interaction: discord.Interaction, category: str |
         await _error(interaction, "Category must be verification, security or admin.")
         return
     bot: VouchBot = interaction.client  # type: ignore[assignment]
-    rows = await bot.repo.list_log_events(guild.id, category, limit=int(limit)) if hasattr(bot.repo, "list_log_events") else []
+    rows = (
+        await bot.repo.list_log_events(guild.id, category, limit=int(limit))
+        if hasattr(bot.repo, "list_log_events")
+        else []
+    )
     embed = discord.Embed(title=f"{BRAND} · Recent log events", color=ACCENT)
     if not rows:
         embed.description = "No log events recorded yet."
@@ -1449,18 +1778,42 @@ async def vouch_config_view(interaction: discord.Interaction):
     custom_weights = {k: v for k, v in weights.items() if v != DEFAULT_WEIGHTS.get(k)}
     cats = normalize_log_categories(row.get("log_categories"))
     embed = discord.Embed(title=f"{BRAND} · Server configuration", color=ACCENT)
-    embed.add_field(name="Verified role", value=f"<@&{row['verified_role_id']}>" if row.get("verified_role_id") else "Not set", inline=True)
-    embed.add_field(name="Verify channel", value=f"<#{row['verification_channel_id']}>" if row.get("verification_channel_id") else "Not set", inline=True)
-    embed.add_field(name="Log channel", value=f"<#{row['log_channel_id']}>" if row.get("log_channel_id") else "Not set", inline=True)
-    embed.add_field(name="Review / block", value=f"{row.get('review_threshold')} / {row.get('block_threshold')} points", inline=True)
+    embed.add_field(
+        name="Verified role",
+        value=f"<@&{row['verified_role_id']}>" if row.get("verified_role_id") else "Not set",
+        inline=True,
+    )
+    embed.add_field(
+        name="Verify channel",
+        value=f"<#{row['verification_channel_id']}>" if row.get("verification_channel_id") else "Not set",
+        inline=True,
+    )
+    embed.add_field(
+        name="Log channel", value=f"<#{row['log_channel_id']}>" if row.get("log_channel_id") else "Not set", inline=True
+    )
+    embed.add_field(
+        name="Review / block", value=f"{row.get('review_threshold')} / {row.get('block_threshold')} points", inline=True
+    )
     embed.add_field(name="Minimum account age", value=f"{row.get('min_account_age_days', 0)} days", inline=True)
-    embed.add_field(name="Log categories", value=", ".join(f"{k}:{'on' if v else 'off'}" for k, v in cats.items()), inline=True)
+    embed.add_field(
+        name="Log categories", value=", ".join(f"{k}:{'on' if v else 'off'}" for k, v in cats.items()), inline=True
+    )
     alert_roles = alt_alert_role_ids(row.get("security_settings"))
-    embed.add_field(name="Alt alert roles", value=", ".join(f"<@&{rid}>" for rid in alert_roles) if alert_roles else "Not set", inline=True)
-    embed.add_field(name="Retention", value=f"hashes {row.get('hash_retention_days')}d · cards {row.get('review_retention_days')}d · logs {row.get('log_retention_days', 30)}d", inline=True)
+    embed.add_field(
+        name="Alt alert roles",
+        value=", ".join(f"<@&{rid}>" for rid in alert_roles) if alert_roles else "Not set",
+        inline=True,
+    )
+    embed.add_field(
+        name="Retention",
+        value=f"hashes {row.get('hash_retention_days')}d · cards {row.get('review_retention_days')}d · logs {row.get('log_retention_days', 30)}d",
+        inline=True,
+    )
     embed.add_field(name="Custom weights", value=str(custom_weights) if custom_weights else "Defaults", inline=False)
     embed.set_footer(text="Immediate rejection for confirmed VPN, proxy and Tor connections is always on.")
-    await interaction.response.send_message(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    await interaction.response.send_message(
+        embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
+    )
 
 
 async def _config_set_impl(interaction: discord.Interaction, key: str, value: str):
@@ -1494,7 +1847,14 @@ async def _config_set_impl(interaction: discord.Interaction, key: str, value: st
                 await _error(interaction, "The block threshold must be greater than the review threshold.")
                 return
     await bot.repo.update_guild(guild.id, {key: new_value})
-    await _audit(bot, guild, interaction.user, f"settings.{key}_updated", event_type="admin.config_changed", details={key: new_value})
+    await _audit(
+        bot,
+        guild,
+        interaction.user,
+        f"settings.{key}_updated",
+        event_type="admin.config_changed",
+        details={key: new_value},
+    )
     await interaction.response.send_message(f"{BRAND}: `{key}` set to **{new_value}**.", ephemeral=True)
 
 
@@ -1535,7 +1895,14 @@ async def vouch_config_reset(interaction: discord.Interaction, key: str):
 
     async def do_reset(confirm_interaction: discord.Interaction) -> None:
         await bot.repo.update_guild(guild.id, {key: defaults[key]})
-        await _audit(bot, guild, confirm_interaction.user, f"settings.{key}_reset", event_type="admin.config_changed", details={key: defaults[key]})
+        await _audit(
+            bot,
+            guild,
+            confirm_interaction.user,
+            f"settings.{key}_reset",
+            event_type="admin.config_changed",
+            details={key: defaults[key]},
+        )
 
     await interaction.response.send_message(
         f"Reset `{key}` to its default value (`{defaults[key]}`)?",
@@ -1605,9 +1972,15 @@ async def vouch_config_import(interaction: discord.Interaction, file: discord.At
         await _error(interaction, "The configuration file must contain a JSON object.")
         return
     allowed_int = {
-        "verified_role_id", "verification_channel_id", "log_channel_id",
-        "review_threshold", "block_threshold", "min_account_age_days",
-        "hash_retention_days", "review_retention_days", "log_retention_days",
+        "verified_role_id",
+        "verification_channel_id",
+        "log_channel_id",
+        "review_threshold",
+        "block_threshold",
+        "min_account_age_days",
+        "hash_retention_days",
+        "review_retention_days",
+        "log_retention_days",
     }
     fields: dict[str, Any] = {}
     for key in allowed_int:
@@ -1634,7 +2007,11 @@ async def vouch_config_import(interaction: discord.Interaction, file: discord.At
         fields["log_categories"] = normalize_log_categories(payload["log_categories"])
     if "alt_alert_role_ids" in payload:
         raw_roles = payload.get("alt_alert_role_ids")
-        if isinstance(raw_roles, list) and all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in raw_roles) and len(raw_roles) <= ALT_ALERT_MAX_ROLES:
+        if (
+            isinstance(raw_roles, list)
+            and all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in raw_roles)
+            and len(raw_roles) <= ALT_ALERT_MAX_ROLES
+        ):
             security_settings = dict(row.get("security_settings") or {})
             security_settings["alt_alert_role_ids"] = list(dict.fromkeys(raw_roles))
             fields["security_settings"] = security_settings
@@ -1655,7 +2032,14 @@ async def vouch_config_import(interaction: discord.Interaction, file: discord.At
 
     async def do_import(confirm_interaction: discord.Interaction) -> None:
         await bot.repo.update_guild(guild.id, fields)
-        await _audit(bot, guild, confirm_interaction.user, "settings.imported", event_type="admin.config_changed", details={"changed": sorted(fields.keys())})
+        await _audit(
+            bot,
+            guild,
+            confirm_interaction.user,
+            "settings.imported",
+            event_type="admin.config_changed",
+            details={"changed": sorted(fields.keys())},
+        )
 
     await interaction.response.send_message(
         f"Import **{len(fields)} settings** from this file into {guild.name}? Current values for these settings will be overwritten.",
@@ -1673,7 +2057,7 @@ async def vouch_config_history(interaction: discord.Interaction, limit: app_comm
         return
     bot: VouchBot = interaction.client  # type: ignore[assignment]
     rows = await bot.repo.list_audit(guild.id, limit=100)
-    config_rows = [r for r in rows if str(r.get("action", "")).startswith("settings.")][:int(limit)]
+    config_rows = [r for r in rows if str(r.get("action", "")).startswith("settings.")][: int(limit)]
     embed = discord.Embed(title=f"{BRAND} · Configuration history", color=ACCENT)
     if not config_rows:
         embed.description = "No configuration changes recorded yet."
@@ -1724,7 +2108,9 @@ async def vouch_profile_view(interaction: discord.Interaction, member: discord.M
     card = ProfileCard.from_dict(row.get("card") or {}).to_dict()
     card["discord_id"] = target.id
     card["username"] = card.get("username") or getattr(target, "name", str(target))
-    card["display_name"] = card.get("display_name") or getattr(target, "global_name", "") or getattr(target, "display_name", "") or ""
+    card["display_name"] = (
+        card.get("display_name") or getattr(target, "global_name", "") or getattr(target, "display_name", "") or ""
+    )
     status = row.get("status") or ""
     view = "moderator" if (moderator and not is_self) else "user"
     if moderator:
@@ -1770,15 +2156,35 @@ async def vouch_profile_status(interaction: discord.Interaction):
     embed.add_field(name="Verified role", value="Granted" if has_role else "Not granted", inline=True)
     if latest:
         embed.add_field(name="Latest attempt", value=str(latest.get("status") or "unknown"), inline=True)
-        embed.add_field(name="Last update", value=(latest.get("updated_at").strftime("%d %b %Y %H:%M UTC") if isinstance(latest.get("updated_at"), dt.datetime) else "unknown"), inline=True)
+        embed.add_field(
+            name="Last update",
+            value=(
+                latest.get("updated_at").strftime("%d %b %Y %H:%M UTC")
+                if isinstance(latest.get("updated_at"), dt.datetime)
+                else "unknown"
+            ),
+            inline=True,
+        )
         if latest.get("rejection_code") == "prohibited_connection":
-            embed.add_field(name="Note", value="A confirmed unsupported network connection ended the last attempt. Disconnect from VPN, proxy or Tor services and ask a moderator for a new private link.", inline=False)
+            embed.add_field(
+                name="Note",
+                value="A confirmed unsupported network connection ended the last attempt. Disconnect from VPN, proxy or Tor services and ask a moderator for a new private link.",
+                inline=False,
+            )
         elif latest.get("status") == STATUS_BLOCKED:
-            embed.add_field(name="Note", value="The last attempt was rejected. You can contact a moderator if you think this is a mistake.", inline=False)
+            embed.add_field(
+                name="Note",
+                value="The last attempt was rejected. You can contact a moderator if you think this is a mistake.",
+                inline=False,
+            )
     else:
         embed.add_field(name="Latest attempt", value="No attempt recorded yet", inline=True)
     if not has_role:
-        embed.add_field(name="Get a private link", value="Run `/cta verify` or click **Verify** on the verification panel.", inline=False)
+        embed.add_field(
+            name="Get a private link",
+            value="Run `/cta verify` or click **Verify** on the verification panel.",
+            inline=False,
+        )
     await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
@@ -1794,7 +2200,9 @@ async def vouch_profile_history(interaction: discord.Interaction, member: discor
         await _error(interaction, "You can only view your own verification history.")
         return
     bot: VouchBot = interaction.client  # type: ignore[assignment]
-    rows = [r for r in await bot.repo.list_verifications_by_discord(target.id, limit=50) if int(r["guild_id"]) == guild.id][:10]
+    rows = [
+        r for r in await bot.repo.list_verifications_by_discord(target.id, limit=50) if int(r["guild_id"]) == guild.id
+    ][:10]
     embed = discord.Embed(title=f"{BRAND} · Verification history", color=ACCENT)
     if not rows:
         embed.description = "No verification attempts are recorded in this server."
@@ -1817,7 +2225,9 @@ async def vouch_profile_inspect(interaction: discord.Interaction, member: discor
         await _error(interaction, "Use this command inside a server.")
         return
     if not _is_moderator(interaction.user):
-        await _error(interaction, "You need moderator permissions (Manage Messages, Moderate Members or Manage Server).")
+        await _error(
+            interaction, "You need moderator permissions (Manage Messages, Moderate Members or Manage Server)."
+        )
         return
     guild = interaction.guild
     bot: VouchBot = interaction.client  # type: ignore[assignment]
@@ -1828,12 +2238,27 @@ async def vouch_profile_inspect(interaction: discord.Interaction, member: discor
     card = ProfileCard.from_dict(row.get("card") or {}).to_dict()
     status = row.get("status") or "unknown"
     exempt = await bot.repo.is_exempt(guild.id, member.id) if hasattr(bot.repo, "is_exempt") else False
-    flags = [f for f in (await bot.repo.list_flags(guild.id)) if int(f["discord_id"]) == member.id] if hasattr(bot.repo, "list_flags") else []
+    flags = (
+        [f for f in (await bot.repo.list_flags(guild.id)) if int(f["discord_id"]) == member.id]
+        if hasattr(bot.repo, "list_flags")
+        else []
+    )
     embed = discord.Embed(title=f"{BRAND} · Moderator inspection", color=ACCENT)
     embed.add_field(name="Member", value=f"{member} (`{member.id}`)", inline=True)
     embed.add_field(name="Verification", value=f"**{status}**", inline=True)
-    embed.add_field(name="Security", value=str(card.get("security_status") or card.get("verdict") or "unknown"), inline=True)
-    embed.add_field(name="Risk", value=f"{row.get('points', 0)} points · {row.get('clean_pct', 100)}% clean", inline=True)
+    embed.add_field(
+        name="Security", value=str(card.get("security_status") or card.get("verdict") or "unknown"), inline=True
+    )
+    inspect_pct = effective_clean_pct(
+        row.get("clean_pct", 100),
+        status=status,
+        points=row.get("points", 0),
+        alt_decision=str(row.get("alt_decision") or ""),
+        alt_confidence=row.get("alt_confidence") or 0.0,
+    )
+    embed.add_field(
+        name="Risk", value=f"{row.get('points', 0)} points · {inspect_pct}% clean", inline=True
+    )
     embed.add_field(name="Exempt", value="Yes" if exempt else "No", inline=True)
     embed.add_field(name="Linked accounts", value=str(len(card.get("linked_accounts") or [])), inline=True)
     signals = card.get("signals") or []
@@ -1845,9 +2270,17 @@ async def vouch_profile_inspect(interaction: discord.Interaction, member: discor
     if row.get("decision_note"):
         embed.add_field(name="Decision note", value=str(row["decision_note"])[:1024], inline=False)
     if flags:
-        embed.add_field(name="Active flags", value="\n".join(str(f.get("reason") or "flagged")[:120] for f in flags[:5]), inline=False)
-    embed.set_footer(text="Private moderator view. Raw network addresses, fingerprints and provider data are never stored or shown.")
-    await interaction.response.send_message(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        embed.add_field(
+            name="Active flags",
+            value="\n".join(str(f.get("reason") or "flagged")[:120] for f in flags[:5]),
+            inline=False,
+        )
+    embed.set_footer(
+        text="Private moderator view. Raw network addresses, fingerprints and provider data are never stored or shown."
+    )
+    await interaction.response.send_message(
+        embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
+    )
 
 
 @vouch_group.command(name="verify", description="Get your own private one-time verification link in this server")
@@ -1921,19 +2354,35 @@ async def vouch_help(interaction: discord.Interaction):
 
 
 async def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    logging.getLogger("discord").setLevel(logging.WARNING)
     settings = get_settings()
+    configure_logging(
+        level=getattr(settings, "log_level", "INFO"),
+        json_output=bool(getattr(settings, "log_json", True)),
+    )
+    logging.getLogger("discord").setLevel(logging.WARNING)
     settings.require("discord_bot_token", "database_url", "session_secret", "hash_pepper")
     repo = await Repository.connect(settings.database_url)
     applied = await repo.run_migrations()
     if applied:
         log.info("Applied migrations: %s", ", ".join(applied))
     bot = VouchBot(settings, repo)
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, lambda: asyncio.create_task(bot.close()))
+        except (NotImplementedError, RuntimeError):
+            pass
     try:
         await bot.start(settings.discord_bot_token)
+    except KeyboardInterrupt:
+        pass
     finally:
-        await repo.close()
+        try:
+            if not bot.is_closed():
+                await bot.close()
+        finally:
+            await repo.close()
+        log.info("bot_process_stopped")
 
 
 if __name__ == "__main__":

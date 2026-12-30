@@ -5,6 +5,7 @@ Uses Redis (shared, async) when ``REDIS_URL`` is configured and the optional
 sliding window suitable for a single-process deployment. Progressive cooldowns
 slow repeated abuse without permanently banning a shared public address.
 """
+
 from __future__ import annotations
 
 import logging
@@ -92,7 +93,9 @@ class RateLimiter:
         return 1
         """
         member = f"{time.time_ns()}:{id(self)}"
-        result = await self._redis.eval(script, 1, full_key, int(time.time() * 1000), window, max(1, int(limit)), member)
+        result = await self._redis.eval(
+            script, 1, full_key, int(time.time() * 1000), window, max(1, int(limit)), member
+        )
         return bool(result)
 
     def _prune(self, now: float) -> None:

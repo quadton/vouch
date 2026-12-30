@@ -15,7 +15,6 @@ from vouch.anti_alt.fingerprint import (
     derive_fingerprint_hashes,
     parse_fingerprint_payload,
 )
-from vouch.anti_alt.models import FingerprintObservation, SignalValue
 from vouch.anti_alt.similarity import (
     SimilarityConfig,
     compare_fingerprints,
@@ -39,21 +38,15 @@ UA_IPHONE_BROWSER_UPDATE = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) "
     "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1"
 )
-UA_DESKTOP = (
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/126.0.0.0 Safari/537.36"
-)
+UA_DESKTOP = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " "Chrome/126.0.0.0 Safari/537.36"
 UA_DESKTOP_OLD_BROWSER = (
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/125.0.0.0 Safari/537.36"
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " "Chrome/125.0.0.0 Safari/537.36"
 )
 UA_WINDOWS = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/126.0.0.0 Safari/537.36"
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " "Chrome/126.0.0.0 Safari/537.36"
 )
 UA_WINDOWS_OS_UPDATE = (
-    "Mozilla/5.0 (Windows NT 11.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/126.0.0.0 Safari/537.36"
+    "Mozilla/5.0 (Windows NT 11.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " "Chrome/126.0.0.0 Safari/537.36"
 )
 
 
@@ -168,9 +161,7 @@ def test_signal_taxonomy_has_categories_reliability_and_common_values():
 
 
 def test_separate_browser_device_and_session_identifiers_and_no_raw_storage():
-    parsed = parse_fingerprint_payload(
-        desktop_payload(), user_agent=UA_DESKTOP, fingerprint_version="3"
-    )
+    parsed = parse_fingerprint_payload(desktop_payload(), user_agent=UA_DESKTOP, fingerprint_version="3")
     assert parsed.valid and parsed.weighted and parsed.version == CURRENT_FINGERPRINT_VERSION
     derived = derive_fingerprint_hashes(PEPPER, parsed)
     assert derived["browser_hash"] != derived["device_hash"]
@@ -372,16 +363,23 @@ def test_fingerprint_algorithm_version_changes_are_not_silently_mixed():
 def test_history_decay_and_expired_observations_do_not_dominate():
     current, _ = make_obs(desktop_payload(), ua=UA_DESKTOP, discord_id=1, observed_at=NOW)
     fresh, _ = make_obs(
-        desktop_payload(), ua=UA_DESKTOP, discord_id=2,
+        desktop_payload(),
+        ua=UA_DESKTOP,
+        discord_id=2,
         observed_at=NOW - dt.timedelta(days=1),
     )
     old, _ = make_obs(
-        desktop_payload(), ua=UA_DESKTOP, discord_id=3,
+        desktop_payload(),
+        ua=UA_DESKTOP,
+        discord_id=3,
         observed_at=NOW - dt.timedelta(days=80),
     )
     expired, _ = make_obs(
-        desktop_payload(), ua=UA_DESKTOP, discord_id=4,
-        observed_at=NOW - dt.timedelta(days=100), ttl_days=90,
+        desktop_payload(),
+        ua=UA_DESKTOP,
+        discord_id=4,
+        observed_at=NOW - dt.timedelta(days=100),
+        ttl_days=90,
     )
     assert freshness_decay(NOW - dt.timedelta(days=80), NOW, 45, 90) < 0.35
     summary = evaluate_history(current, [fresh, old, expired], now=NOW)

@@ -15,6 +15,7 @@ of VPN usage.
 
 Reference: https://www.maxmind.com/en/solutions/proxy-vpn-fraud-detection
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -70,25 +71,96 @@ def parse_maxmind_insights(data: Any, *, observed_at: Any = None) -> ProviderRes
     confidence: float | None = None
     if confidence_raw is not None and not isinstance(confidence_raw, bool):
         try:
-            confidence = max(0.0, min(1.0, float(confidence_raw) / 100.0 if float(confidence_raw) > 1 else float(confidence_raw)))
+            confidence = max(
+                0.0, min(1.0, float(confidence_raw) / 100.0 if float(confidence_raw) > 1 else float(confidence_raw))
+            )
         except (TypeError, ValueError):
             confidence = None
-    privacy_available = any(
-        value is not None
-        for value in (vpn, proxy, residential, tor, hosting)
-    )
+    privacy_available = any(value is not None for value in (vpn, proxy, residential, tor, hosting))
     evidence: list[Evidence] = []
     if vpn is True:
-        evidence.append(Evidence(CLASS_CONFIRMED_VPN, "maxmind", "maxmind", confidence if confidence is not None else 0.9, 0.92, "fresh", EVIDENCE_DIRECT_PROVIDER, detail="traits.is_anonymous_vpn", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_CONFIRMED_VPN,
+                "maxmind",
+                "maxmind",
+                confidence if confidence is not None else 0.9,
+                0.92,
+                "fresh",
+                EVIDENCE_DIRECT_PROVIDER,
+                detail="traits.is_anonymous_vpn",
+                observed_at=now,
+            )
+        )
     if proxy is True:
-        evidence.append(Evidence(CLASS_CONFIRMED_PROXY, "maxmind", "maxmind", confidence if confidence is not None else 0.88, 0.9, "fresh", EVIDENCE_DIRECT_PROVIDER, detail="traits.is_public_proxy", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_CONFIRMED_PROXY,
+                "maxmind",
+                "maxmind",
+                confidence if confidence is not None else 0.88,
+                0.9,
+                "fresh",
+                EVIDENCE_DIRECT_PROVIDER,
+                detail="traits.is_public_proxy",
+                observed_at=now,
+            )
+        )
     if residential is True:
-        evidence.append(Evidence(CLASS_CONFIRMED_PROXY, "maxmind", "maxmind", confidence if confidence is not None else 0.85, 0.88, "fresh", EVIDENCE_DIRECT_PROVIDER, detail="traits.is_residential_proxy", observed_at=now))
-        evidence.append(Evidence(CLASS_RESIDENTIAL_PROXY_SUSPICION, "maxmind", "maxmind", confidence if confidence is not None else 0.8, 0.8, "fresh", EVIDENCE_DIRECT_PROVIDER, detail="traits.is_residential_proxy", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_CONFIRMED_PROXY,
+                "maxmind",
+                "maxmind",
+                confidence if confidence is not None else 0.85,
+                0.88,
+                "fresh",
+                EVIDENCE_DIRECT_PROVIDER,
+                detail="traits.is_residential_proxy",
+                observed_at=now,
+            )
+        )
+        evidence.append(
+            Evidence(
+                CLASS_RESIDENTIAL_PROXY_SUSPICION,
+                "maxmind",
+                "maxmind",
+                confidence if confidence is not None else 0.8,
+                0.8,
+                "fresh",
+                EVIDENCE_DIRECT_PROVIDER,
+                detail="traits.is_residential_proxy",
+                observed_at=now,
+            )
+        )
     if tor is True:
-        evidence.append(Evidence(CLASS_CONFIRMED_TOR, "maxmind", "maxmind", confidence if confidence is not None else 0.93, 0.93, "fresh", EVIDENCE_DIRECT_PROVIDER, detail="traits.is_tor_exit_node", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_CONFIRMED_TOR,
+                "maxmind",
+                "maxmind",
+                confidence if confidence is not None else 0.93,
+                0.93,
+                "fresh",
+                EVIDENCE_DIRECT_PROVIDER,
+                detail="traits.is_tor_exit_node",
+                observed_at=now,
+            )
+        )
     if hosting is True:
-        evidence.append(Evidence(CLASS_HOSTING, "maxmind", "maxmind", 0.78, 0.78, "fresh", EVIDENCE_DIRECT_PROVIDER, detail="traits.is_hosting_provider", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_HOSTING,
+                "maxmind",
+                "maxmind",
+                0.78,
+                0.78,
+                "fresh",
+                EVIDENCE_DIRECT_PROVIDER,
+                detail="traits.is_hosting_provider",
+                observed_at=now,
+            )
+        )
 
     country_obj = data.get("country")
     country = ""
@@ -107,7 +179,19 @@ def parse_maxmind_insights(data: Any, *, observed_at: Any = None) -> ProviderRes
     connection_type = str(traits.get("connection_type") or "")[:40]
     mobile = True if connection_type == "Cellular" else None
     if mobile:
-        evidence.append(Evidence(CLASS_MOBILE, "maxmind", "maxmind", 0.6, 0.6, "fresh", "asn_inference", detail="connection_type Cellular", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_MOBILE,
+                "maxmind",
+                "maxmind",
+                0.6,
+                0.6,
+                "fresh",
+                "asn_inference",
+                detail="connection_type Cellular",
+                observed_at=now,
+            )
+        )
 
     asn_number = traits.get("autonomous_system_number")
     asn_org = str(traits.get("autonomous_system_organization") or traits.get("organization") or "")[:120]

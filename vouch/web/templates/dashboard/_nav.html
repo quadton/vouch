@@ -1,9 +1,29 @@
-<nav class="tabs" aria-label="Server dashboard">
-  <a href="/dashboard/guild/{{ guild.id }}" class="{{ 'active' if active == 'overview' }}">Overview</a>
-  <a href="/dashboard/guild/{{ guild.id }}/queue" class="{{ 'active' if active == 'queue' }}">Review queue</a>
-  <a href="/dashboard/guild/{{ guild.id }}/flags" class="{{ 'active' if active == 'flags' }}">Flagged</a>
-  <a href="/dashboard/guild/{{ guild.id }}/appeals" class="{{ 'active' if active == 'appeals' }}">Appeals</a>
-  <a href="/dashboard/guild/{{ guild.id }}/banned" class="{{ 'active' if active == 'banned' }}">Banned list</a>
-  <a href="/dashboard/guild/{{ guild.id }}/settings" class="{{ 'active' if active == 'settings' }}">Settings</a>
-  <a href="/dashboard/guild/{{ guild.id }}/audit" class="{{ 'active' if active == 'audit' }}">Audit log</a>
-</nav>
+<aside class="sidebar" id="sidebar" aria-label="Dashboard navigation">
+  {% if guild %}
+    <div class="sidebar-server">
+      <span class="server-name" title="{{ guild.name or guild.id }}">{{ guild.name or ('Server ' ~ guild.id) }}</span>
+      <a href="/dashboard">Switch server</a>
+    </div>
+    <nav class="sidebar-section" aria-label="Server">
+      <span class="sidebar-label">Server</span>
+      <a href="/dashboard/guild/{{ guild.id }}" class="{{ 'active' if active == 'overview' }}">Overview</a>
+      <a href="/dashboard/guild/{{ guild.id }}/queue" class="{{ 'active' if active == 'queue' }}">Review queue</a>
+      <a href="/dashboard/guild/{{ guild.id }}/flags" class="{{ 'active' if active == 'flags' }}">Flagged</a>
+      <a href="/dashboard/guild/{{ guild.id }}/appeals" class="{{ 'active' if active == 'appeals' }}">Appeals</a>
+      <a href="/dashboard/guild/{{ guild.id }}/banned" class="{{ 'active' if active == 'banned' }}">Banned list</a>
+      <a href="/dashboard/guild/{{ guild.id }}/settings" class="{{ 'active' if active == 'settings' }}">Settings</a>
+      <a href="/dashboard/guild/{{ guild.id }}/audit" class="{{ 'active' if active == 'audit' }}">Audit log</a>
+    </nav>
+  {% endif %}
+  {% if is_superadmin %}
+    <nav class="sidebar-section" aria-label="Platform">
+      <span class="sidebar-label">Platform</span>
+      <a href="/dashboard/monitoring" class="{{ 'active' if active == 'monitoring' }}">Monitoring</a>
+    </nav>
+  {% endif %}
+  <div class="sidebar-section sidebar-footer">
+    <a href="/docs">Documentation</a>
+    {% if guild %}<a href="/security">Data handling</a>{% endif %}
+    <a href="/">Public site</a>
+  </div>
+</aside>

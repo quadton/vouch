@@ -1,10 +1,14 @@
 {% extends "base.html" %}
-{% block title %}{{ title }} · CTA Verification{% endblock %}
+{% block title %}{{ title }} · Vouch{% endblock %}
 {% block content %}
-<section class="card narrow center">
-  <p class="eyebrow">CTA Verification</p>
-  <h1>{{ title }}</h1>
-  <p>{{ message }}</p>
-  <a class="button secondary" href="/">Go home</a>
-</section>
+<div class="verify-shell">
+  <section class="verify-card center">
+    <div class="verify-brandline"><span>Vouch</span></div>
+    <h1>{{ title }}</h1>
+    <p>{{ message }}</p>
+    <div class="verify-result-actions">
+      <a class="button secondary" href="/">Go home</a>
+    </div>
+  </section>
+</div>
 {% endblock %}

@@ -3,10 +3,13 @@
 All secrets come from environment variables. Nothing is ever written to disk.
 New optional settings have safe defaults so existing deployments keep working.
 """
+
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+
+from . import __version__
 
 try:  # local development only; production uses real environment variables
     from dotenv import load_dotenv
@@ -132,6 +135,64 @@ class Settings:
     anti_alt_network_history_days: int = 90
     anti_alt_relationship_days: int = 90
     anti_alt_max_candidates: int = 250
+    # Anti-alt retrieval failure policy: retry or review (never a clean pass).
+    anti_alt_retrieval_failure_policy: str = "retry"
+    anti_alt_query_timeout_seconds: float = 5.0
+    # ---- Monitoring and observability (all optional) ----
+    environment: str = "production"
+    release: str = "1.0.0"
+    log_level: str = "INFO"
+    log_json: bool = True
+    sentry_dsn: str = ""
+    sentry_enabled: bool = True
+    sentry_traces_sample_rate: float = 0.05
+    sentry_profiles_sample_rate: float = 0.0
+    monitoring_token: str = ""
+    monitoring_interval_seconds: float = 30.0
+    alert_webhook_url: str = ""
+    alert_cooldown_seconds: float = 300.0
+    alert_duration_seconds: float = 30.0
+    alert_error_rate_threshold: float = 0.05
+    alert_latency_p95_seconds: float = 2.0
+    alert_verification_failure_threshold: float = 10.0
+    alert_verification_window_seconds: float = 60.0
+    alert_retrieval_failure_threshold: float = 5.0
+    alert_retrieval_window_seconds: float = 60.0
+    alert_provider_failure_threshold: float = 5.0
+    alert_provider_window_seconds: float = 60.0
+    alert_circuit_breaker_threshold: float = 3.0
+    alert_memory_bytes: float = 1024.0 * 1024.0 * 1024.0
+    alert_worker_failure_threshold: float = 1.0
+    # ---- Cloudflare edge security (all optional, free-plan features only) ----
+    # Trust CF-Connecting-IP only when the direct peer is in a verified CF range.
+    trust_cloudflare_headers: bool = False
+    # Optional validated override file for the official CF IP ranges.
+    cloudflare_ip_ranges_file: str = ""
+    cloudflare_ip_ranges_url_v4: str = "https://www.cloudflare.com/ips-v4"
+    cloudflare_ip_ranges_url_v6: str = "https://www.cloudflare.com/ips-v6"
+    cloudflare_ip_ranges_refresh_seconds: int = 86400
+    cloudflare_ip_ranges_auto_refresh: bool = False
+    cloudflare_ip_ranges_timeout_seconds: float = 5.0
+    # Reject direct-origin HTTP requests (works only when CF is the direct peer).
+    cloudflare_only: bool = False
+    # Turnstile: enabled when both site and secret keys are set.
+    turnstile_site_key: str = ""
+    turnstile_secret_key: str = ""
+    turnstile_expected_hostname: str = ""
+    turnstile_verify_url: str = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+    turnstile_timeout_seconds: float = 4.0
+    turnstile_max_age_seconds: int = 300
+    # reject (default, safe) or allow (explicit operator choice) on Siteverify outage.
+    turnstile_unavailable_policy: str = "reject"
+    # Optional security-event polling (free GraphQL Analytics API; disabled by default).
+    cloudflare_api_token: str = ""
+    cloudflare_zone_id: str = ""
+    cloudflare_account_id: str = ""
+    cloudflare_security_events_enabled: bool = False
+    cloudflare_events_interval_seconds: int = 300
+    cloudflare_events_lookback_seconds: int = 300
+    cloudflare_events_timeout_seconds: float = 5.0
+    cloudflare_graphql_url: str = "https://api.cloudflare.com/client/v4/graphql"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -139,16 +200,15 @@ class Settings:
         failure_policy = os.getenv("INTEL_FAILURE_POLICY", "retry").strip().lower()
         if failure_policy not in {"retry", "review", "block"}:
             failure_policy = "retry"
+        alt_retrieval_policy = os.getenv("ANTI_ALT_RETRIEVAL_FAILURE_POLICY", "retry").strip().lower()
+        if alt_retrieval_policy not in {"retry", "review"}:
+            alt_retrieval_policy = "retry"
         return cls(
             discord_client_id=os.getenv("DISCORD_CLIENT_ID", "").strip(),
             discord_client_secret=os.getenv("DISCORD_CLIENT_SECRET", "").strip(),
             discord_bot_token=os.getenv("DISCORD_BOT_TOKEN", "").strip(),
-            oauth_redirect_url=os.getenv(
-                "OAUTH_REDIRECT_URL", "http://localhost:8000/auth/callback"
-            ).strip(),
-            public_base_url=os.getenv(
-                "PUBLIC_BASE_URL", "http://localhost:8000"
-            ).strip().rstrip("/"),
+            oauth_redirect_url=os.getenv("OAUTH_REDIRECT_URL", "http://localhost:8000/auth/callback").strip(),
+            public_base_url=os.getenv("PUBLIC_BASE_URL", "http://localhost:8000").strip().rstrip("/"),
             database_url=os.getenv("DATABASE_URL", "").strip(),
             session_secret=os.getenv("SESSION_SECRET", "").strip(),
             hash_pepper=os.getenv("HASH_PEPPER", "").strip(),
@@ -213,15 +273,79 @@ class Settings:
             anti_alt_network_history_days=_int("ANTI_ALT_NETWORK_HISTORY_DAYS", 90),
             anti_alt_relationship_days=_int("ANTI_ALT_RELATIONSHIP_DAYS", 90),
             anti_alt_max_candidates=_int("ANTI_ALT_MAX_CANDIDATES", 250),
+            anti_alt_retrieval_failure_policy=alt_retrieval_policy,
+            anti_alt_query_timeout_seconds=max(0.1, _float("ANTI_ALT_QUERY_TIMEOUT_SECONDS", 5.0)),
+            environment=(os.getenv("VOUCH_ENV") or os.getenv("ENVIRONMENT") or "production").strip().lower()
+            or "production",
+            release=(os.getenv("VOUCH_RELEASE") or __version__).strip() or __version__,
+            log_level=(os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO"),
+            log_json=(os.getenv("LOG_FORMAT", "json").strip().lower() != "text")
+            if os.getenv("LOG_FORMAT")
+            else _bool("LOG_JSON", True),
+            sentry_dsn=os.getenv("SENTRY_DSN", "").strip(),
+            sentry_enabled=_bool("SENTRY_ENABLED", True),
+            sentry_traces_sample_rate=min(1.0, max(0.0, _float("SENTRY_TRACES_SAMPLE_RATE", 0.05))),
+            sentry_profiles_sample_rate=min(1.0, max(0.0, _float("SENTRY_PROFILES_SAMPLE_RATE", 0.0))),
+            monitoring_token=os.getenv("MONITORING_TOKEN", "").strip(),
+            monitoring_interval_seconds=max(1.0, _float("MONITORING_INTERVAL_SECONDS", 30.0)),
+            alert_webhook_url=os.getenv("ALERT_WEBHOOK_URL", "").strip(),
+            alert_cooldown_seconds=max(0.0, _float("ALERT_COOLDOWN_SECONDS", 300.0)),
+            alert_duration_seconds=max(0.0, _float("ALERT_DURATION_SECONDS", 30.0)),
+            alert_error_rate_threshold=min(1.0, max(0.0, _float("ALERT_ERROR_RATE_THRESHOLD", 0.05))),
+            alert_latency_p95_seconds=max(0.0, _float("ALERT_LATENCY_P95_SECONDS", 2.0)),
+            alert_verification_failure_threshold=max(1.0, _float("ALERT_VERIFICATION_FAILURE_THRESHOLD", 10.0)),
+            alert_verification_window_seconds=max(1.0, _float("ALERT_VERIFICATION_WINDOW_SECONDS", 60.0)),
+            alert_retrieval_failure_threshold=max(1.0, _float("ALERT_RETRIEVAL_FAILURE_THRESHOLD", 5.0)),
+            alert_retrieval_window_seconds=max(1.0, _float("ALERT_RETRIEVAL_WINDOW_SECONDS", 60.0)),
+            alert_provider_failure_threshold=max(1.0, _float("ALERT_PROVIDER_FAILURE_THRESHOLD", 5.0)),
+            alert_provider_window_seconds=max(1.0, _float("ALERT_PROVIDER_WINDOW_SECONDS", 60.0)),
+            alert_circuit_breaker_threshold=max(1.0, _float("ALERT_CIRCUIT_BREAKER_THRESHOLD", 3.0)),
+            alert_memory_bytes=max(0.0, _float("ALERT_MEMORY_BYTES", 1024.0 * 1024.0 * 1024.0)),
+            alert_worker_failure_threshold=max(1.0, _float("ALERT_WORKER_FAILURE_THRESHOLD", 1.0)),
+            trust_cloudflare_headers=_bool("TRUST_CLOUDFLARE_HEADERS", False),
+            cloudflare_ip_ranges_file=os.getenv("CLOUDFLARE_IP_RANGES_FILE", "").strip(),
+            cloudflare_ip_ranges_url_v4=os.getenv(
+                "CLOUDFLARE_IP_RANGES_URL_V4", "https://www.cloudflare.com/ips-v4"
+            ).strip()
+            or "https://www.cloudflare.com/ips-v4",
+            cloudflare_ip_ranges_url_v6=os.getenv(
+                "CLOUDFLARE_IP_RANGES_URL_V6", "https://www.cloudflare.com/ips-v6"
+            ).strip()
+            or "https://www.cloudflare.com/ips-v6",
+            cloudflare_ip_ranges_refresh_seconds=_int("CLOUDFLARE_IP_RANGES_REFRESH_SECONDS", 86400),
+            cloudflare_ip_ranges_auto_refresh=_bool("CLOUDFLARE_IP_RANGES_AUTO_REFRESH", False),
+            cloudflare_ip_ranges_timeout_seconds=max(1.0, _float("CLOUDFLARE_IP_RANGES_TIMEOUT_SECONDS", 5.0)),
+            cloudflare_only=_bool("CLOUDFLARE_ONLY", False),
+            turnstile_site_key=os.getenv("TURNSTILE_SITE_KEY", "").strip(),
+            turnstile_secret_key=os.getenv("TURNSTILE_SECRET_KEY", "").strip(),
+            turnstile_expected_hostname=os.getenv("TURNSTILE_EXPECTED_HOSTNAME", "").strip(),
+            turnstile_verify_url=os.getenv(
+                "TURNSTILE_VERIFY_URL", "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+            ).strip()
+            or "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+            turnstile_timeout_seconds=max(0.5, _float("TURNSTILE_TIMEOUT_SECONDS", 4.0)),
+            turnstile_max_age_seconds=max(1, _int("TURNSTILE_MAX_AGE_SECONDS", 300)),
+            turnstile_unavailable_policy=(
+                "allow" if os.getenv("TURNSTILE_UNAVAILABLE_POLICY", "reject").strip().lower() == "allow" else "reject"
+            ),
+            cloudflare_api_token=os.getenv("CLOUDFLARE_API_TOKEN", "").strip(),
+            cloudflare_zone_id=os.getenv("CLOUDFLARE_ZONE_ID", "").strip(),
+            cloudflare_account_id=os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip(),
+            cloudflare_security_events_enabled=_bool("CLOUDFLARE_SECURITY_EVENTS_ENABLED", False),
+            cloudflare_events_interval_seconds=max(60, _int("CLOUDFLARE_EVENTS_INTERVAL_SECONDS", 300)),
+            cloudflare_events_lookback_seconds=max(60, _int("CLOUDFLARE_EVENTS_LOOKBACK_SECONDS", 300)),
+            cloudflare_events_timeout_seconds=max(1.0, _float("CLOUDFLARE_EVENTS_TIMEOUT_SECONDS", 5.0)),
+            cloudflare_graphql_url=os.getenv(
+                "CLOUDFLARE_GRAPHQL_URL", "https://api.cloudflare.com/client/v4/graphql"
+            ).strip()
+            or "https://api.cloudflare.com/client/v4/graphql",
         )
 
     def require(self, *names: str) -> None:
         """Raise if a required value is missing, without echoing values."""
         missing = [n for n in names if not getattr(self, n.lower())]
         if missing:
-            raise RuntimeError(
-                "Missing required environment variables: " + ", ".join(missing)
-            )
+            raise RuntimeError("Missing required environment variables: " + ", ".join(missing))
 
 
 _settings: Settings | None = None

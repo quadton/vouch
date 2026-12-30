@@ -4,6 +4,7 @@ This package does not call external IP intelligence providers. It evaluates
 browser/device signals, internal network observations and account history
 using probabilistic, explainable evidence.
 """
+
 from .config import AntiAltConfig, SimilarityConfig
 from .correlation import (
     DECISION_HIGH_RISK,
@@ -17,6 +18,14 @@ from .correlation import (
     NetworkLink,
     evaluate_correlation,
 )
+
+__all__ = [
+    "AntiAltResult",
+    "CorrelationInput",
+    "DeviceLink",
+    "NetworkLink",
+    "evaluate_correlation",
+]
 from .fingerprint import (
     CURRENT_FINGERPRINT_VERSION,
     ParsedFingerprint,

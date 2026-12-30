@@ -14,6 +14,7 @@ Calibration summary (see also similarity.py for signal weights):
 * Historical evidence decays with ``history_half_life_days`` and is ignored
   after its stored expiry.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -160,11 +161,7 @@ class AntiAltConfig:
             fingerprint_observation_ttl_days=_i(
                 "anti_alt_fingerprint_history_days", defaults.fingerprint_observation_ttl_days
             ),
-            network_observation_ttl_days=_i(
-                "anti_alt_network_history_days", defaults.network_observation_ttl_days
-            ),
+            network_observation_ttl_days=_i("anti_alt_network_history_days", defaults.network_observation_ttl_days),
             relationship_ttl_days=_i("anti_alt_relationship_days", defaults.relationship_ttl_days),
-            max_candidate_observations=_i(
-                "anti_alt_max_candidates", defaults.max_candidate_observations
-            ),
+            max_candidate_observations=_i("anti_alt_max_candidates", defaults.max_candidate_observations),
         )

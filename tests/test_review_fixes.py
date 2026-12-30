@@ -47,6 +47,15 @@ def test_approved_card_with_alt_signals_does_not_alert():
     }
     assert bot_module.card_is_alt_alert(card, "approved") is False
     assert bot_module.card_is_alt_alert(card, "review") is True
+    # A provider or score review without alt evidence must not ping alt roles.
+    provider_review = {
+        "verdict": "review",
+        "signals": [],
+        "linked_accounts": [],
+        "review_reason": "Network intelligence needs review",
+    }
+    assert bot_module.card_is_alt_alert(provider_review, "review") is False
+    assert bot_module.card_is_alt_alert(provider_review, "blocked") is False
 
 
 async def test_approved_result_with_alt_match_does_not_emit_alt_alert():
@@ -59,13 +68,22 @@ async def test_approved_result_with_alt_match_does_not_emit_alt_alert():
     shared_ip = "203.0.113.77"
     ip_hash, subnet_hash = ip_hashes(settings.hash_pepper, shared_ip)
     await repo.upsert_hashes(
-        GUILD_ID, 900, "existing", "00000000-0000-0000-0000-000000000900",
-        {"ip": ip_hash, "subnet": subnet_hash}, "verified",
+        GUILD_ID,
+        900,
+        "existing",
+        "00000000-0000-0000-0000-000000000900",
+        {"ip": ip_hash, "subnet": subnet_hash},
+        "verified",
         dt.datetime.now(UTC) + dt.timedelta(days=90),
     )
     client, csrf = await begin(
-        app, repo, oauth, settings, raw="approved-alt-token",
-        uid=OLD_ID + 1, username="cleanuser",
+        app,
+        repo,
+        oauth,
+        settings,
+        raw="approved-alt-token",
+        uid=OLD_ID + 1,
+        username="cleanuser",
     )
     data = run_check(client, csrf, shared_ip, fp="clean-device").json()
     assert data["status"] == "approved"
@@ -77,22 +95,37 @@ async def test_exempt_member_cannot_bypass_strong_alt_evidence_during_outage():
     repo = FakeRepo()
     oauth = FakeOAuth()
     app = create_app(
-        settings=settings, repo=repo,
-        intel=IntelService([UnavailableProvider()]), oauth=oauth,
+        settings=settings,
+        repo=repo,
+        intel=IntelService([UnavailableProvider()]),
+        oauth=oauth,
     )
     banned_id = OLD_ID + 950
     await seed_observation(
-        repo, settings, discord_id=banned_id,
-        payload=desktop_payload(), ua=UA_DESKTOP, ip="8.8.8.8",
+        repo,
+        settings,
+        discord_id=banned_id,
+        payload=desktop_payload(),
+        ua=UA_DESKTOP,
+        ip="8.8.8.8",
     )
     uid = OLD_ID + 951
     client, csrf = await begin(
-        app, repo, oauth, settings, raw="exempt-strong",
-        uid=uid, username="newalt",
+        app,
+        repo,
+        oauth,
+        settings,
+        raw="exempt-strong",
+        uid=uid,
+        username="newalt",
     )
     await repo.add_exemption(GUILD_ID, uid, "newalt", "trusted", 1)
     data = run_structured_check(
-        client, csrf, "8.8.8.8", desktop_payload(), ua=UA_DESKTOP,
+        client,
+        csrf,
+        "8.8.8.8",
+        desktop_payload(),
+        ua=UA_DESKTOP,
     ).json()
     assert data["status"] == "blocked"
     assert data["reason_code"] == "blocked"
@@ -136,11 +169,20 @@ async def test_enforcement_actions_retry_after_permission_fix(settings, repo):
     assert (await repo.get_verification(banned["id"]))["ban_applied_at"] is not None
 
     member.roles = [role]
-    repo.flags.append({
-        "id": 1, "guild_id": 100, "discord_id": 42, "discord_name": "member",
-        "reason": "linked", "source_discord_id": 43, "created_at": dt.datetime.now(UTC),
-        "role_removed_at": None, "cleared_at": None, "cleared_by": None,
-    })
+    repo.flags.append(
+        {
+            "id": 1,
+            "guild_id": 100,
+            "discord_id": 42,
+            "discord_name": "member",
+            "reason": "linked",
+            "source_discord_id": 43,
+            "created_at": dt.datetime.now(UTC),
+            "role_removed_at": None,
+            "cleared_at": None,
+            "cleared_by": None,
+        }
+    )
     await bot.apply_flag_role_removals()
     assert repo.flags[0]["role_removed_at"] is None
     member.remove_roles = AsyncMock()
@@ -149,31 +191,45 @@ async def test_enforcement_actions_retry_after_permission_fix(settings, repo):
 
 
 def test_block_downgrade_uses_fired_signals():
-    non_weak = assess_alt(AltInput(
-        score_verdict=VERDICT_BLOCK,
-        fired={IP_HOSTING, ACCOUNT_AGE_LT_7D},
-    ))
+    non_weak = assess_alt(
+        AltInput(
+            score_verdict=VERDICT_BLOCK,
+            fired={IP_HOSTING, ACCOUNT_AGE_LT_7D},
+        )
+    )
     assert non_weak.downgrade_block_to_review is False
 
-    weak_only = assess_alt(AltInput(
-        banned_ip=True, score_verdict=VERDICT_BLOCK,
-        fired={IP_MATCH_BANNED},
-    ))
+    weak_only = assess_alt(
+        AltInput(
+            banned_ip=True,
+            score_verdict=VERDICT_BLOCK,
+            fired={IP_MATCH_BANNED},
+        )
+    )
     assert weak_only.downgrade_block_to_review is True
 
     # Input flags alone must not make a strong combination if those signals did
     # not actually fire in the score.
-    flags_without_fired_support = assess_alt(AltInput(
-        banned_ip=True, banned_subnet=True, name_similar=True,
-        score_verdict=VERDICT_BLOCK, fired={IP_MATCH_BANNED},
-    ))
+    flags_without_fired_support = assess_alt(
+        AltInput(
+            banned_ip=True,
+            banned_subnet=True,
+            name_similar=True,
+            score_verdict=VERDICT_BLOCK,
+            fired={IP_MATCH_BANNED},
+        )
+    )
     assert flags_without_fired_support.downgrade_block_to_review is True
 
-    fired_strong_combo = assess_alt(AltInput(
-        banned_ip=True, banned_subnet=True, name_similar=True,
-        score_verdict=VERDICT_BLOCK,
-        fired={IP_MATCH_BANNED, SUBNET_MATCH_BANNED, NAME_SIMILARITY_BANNED},
-    ))
+    fired_strong_combo = assess_alt(
+        AltInput(
+            banned_ip=True,
+            banned_subnet=True,
+            name_similar=True,
+            score_verdict=VERDICT_BLOCK,
+            fired={IP_MATCH_BANNED, SUBNET_MATCH_BANNED, NAME_SIMILARITY_BANNED},
+        )
+    )
     assert fired_strong_combo.downgrade_block_to_review is False
 
 
@@ -225,8 +281,7 @@ async def test_cleanup_only_deletes_hashes_for_the_expired_review():
     repo = Repository(Pool(conn))
     await repo.cleanup(dt.datetime.now(UTC))
     review_deletes = [
-        args for sql, args in conn.calls
-        if "delete from identity_hashes" in sql and "verification_id = $3" in sql
+        args for sql, args in conn.calls if "delete from identity_hashes" in sql and "verification_id = $3" in sql
     ]
     assert review_deletes == [(1001, 42, review_id)]
     assert not any(
@@ -238,7 +293,10 @@ async def test_cleanup_only_deletes_hashes_for_the_expired_review():
 async def test_streamed_request_body_without_length_is_size_limited():
     settings = make_settings(max_request_bytes=100)
     app = create_app(
-        settings=settings, repo=FakeRepo(), intel=FakeIntel(), oauth=FakeOAuth(),
+        settings=settings,
+        repo=FakeRepo(),
+        intel=FakeIntel(),
+        oauth=FakeOAuth(),
     )
 
     async def call_asgi(chunks):
@@ -338,14 +396,23 @@ async def test_moderator_approval_and_appeal_clear_review_state(settings):
     shared_ip = "203.0.113.88"
     ip_hash, subnet_hash = ip_hashes(settings.hash_pepper, shared_ip)
     await repo.upsert_hashes(
-        GUILD_ID, 900, "alice", "00000000-0000-0000-0000-000000000900",
-        {"ip": ip_hash, "subnet": subnet_hash}, "verified",
+        GUILD_ID,
+        900,
+        "alice",
+        "00000000-0000-0000-0000-000000000900",
+        {"ip": ip_hash, "subnet": subnet_hash},
+        "verified",
         dt.datetime.now(UTC) + dt.timedelta(days=90),
     )
     uid = OLD_ID + 5
     client, csrf = await begin(
-        app, repo, oauth, settings, raw="approve-state",
-        uid=uid, username="bob",
+        app,
+        repo,
+        oauth,
+        settings,
+        raw="approve-state",
+        uid=uid,
+        username="bob",
     )
     first = run_check(client, csrf, shared_ip, fp="bob-device").json()
     assert first["status"] == "review"
@@ -356,6 +423,8 @@ async def test_moderator_approval_and_appeal_clear_review_state(settings):
     assert approved["enforced"] is False
     assert approved["card"]["verdict"] == "pass"
     assert approved["card"]["review_reason"] == ""
+    assert approved["clean_pct"] == max(0, min(100, 100 - int(approved.get("points") or 0)))
+    assert approved["card"]["clean_pct"] == approved["clean_pct"]
     repeat = run_check(client, csrf, shared_ip, fp="bob-device").json()
     assert repeat["status"] == "approved"
     assert repeat["verdict"] == "pass"
@@ -363,14 +432,22 @@ async def test_moderator_approval_and_appeal_clear_review_state(settings):
     assert repeat["enforced"] is False
 
     v2 = await repo.create_verification(GUILD_ID, uid + 1, "appealuser", "", None, "panel", None, 30)
-    await repo.update_verification(v2["id"], {
-        "status": "blocked", "verdict": "block", "rejection_code": "account_age",
-        "enforced": True, "review_reason": "Age",
-        "card": {
-            "verdict": "block", "rejection_code": "account_age",
-            "enforced": True, "review_reason": "Age",
+    await repo.update_verification(
+        v2["id"],
+        {
+            "status": "blocked",
+            "verdict": "block",
+            "rejection_code": "account_age",
+            "enforced": True,
+            "review_reason": "Age",
+            "card": {
+                "verdict": "block",
+                "rejection_code": "account_age",
+                "enforced": True,
+                "review_reason": "Age",
+            },
         },
-    })
+    )
     await repo.add_banned_account(GUILD_ID, uid + 1, "appealuser", "", "alt", 555)
     appeal = await repo.create_appeal(GUILD_ID, uid + 1, "appealuser", v2["id"], "please let me in")
     assert await repo.resolve_appeal(appeal["id"], True, 555, "mod", "ok") is not None
@@ -383,27 +460,44 @@ async def test_moderator_approval_and_appeal_clear_review_state(settings):
     assert after["card"]["verdict"] == "pass"
     assert after["card"]["rejection_code"] == ""
     assert after["card"]["enforced"] is False
+    assert after["clean_pct"] == max(0, min(100, 100 - int(after.get("points") or 0)))
+    assert after["card"]["clean_pct"] == after["clean_pct"]
 
 
 async def test_log_delivery_keeps_started_and_abuse_limit_events(settings):
     repo = FakeRepo()
     await repo.ensure_guild(100, "Guild")
-    await repo.update_guild(100, {
-        "log_channel_id": 55,
-        "log_categories": {"verification": True, "security": True, "admin": True},
-    })
+    await repo.update_guild(
+        100,
+        {
+            "log_channel_id": 55,
+            "log_categories": {"verification": True, "security": True, "admin": True},
+        },
+    )
     vid = "11111111-1111-1111-1111-111111111111"
     await emit_event(
-        repo, 100, "verification.started",
-        dedupe_key=f"verification:{vid}:started", user_id=42, username="u",
+        repo,
+        100,
+        "verification.started",
+        dedupe_key=f"verification:{vid}:started",
+        user_id=42,
+        username="u",
     )
     await emit_event(
-        repo, 100, "security.potential_abuse",
-        dedupe_key=f"verification:{vid}:abuse_limit", user_id=42, username="u",
+        repo,
+        100,
+        "security.potential_abuse",
+        dedupe_key=f"verification:{vid}:abuse_limit",
+        user_id=42,
+        username="u",
     )
     await emit_event(
-        repo, 100, "verification.completed",
-        dedupe_key=f"verification:{vid}:attempt:1:completed", user_id=42, username="u",
+        repo,
+        100,
+        "verification.completed",
+        dedupe_key=f"verification:{vid}:attempt:1:completed",
+        user_id=42,
+        username="u",
     )
     bot = bot_module.VouchBot(settings, repo)
     channel = MagicMock(spec=discord.TextChannel)
@@ -428,7 +522,8 @@ def test_rate_limiter_prunes_stale_denial_counters(monkeypatch):
 
     clock = [1000.0]
     monkeypatch.setattr(
-        ratelimit_module, "time",
+        ratelimit_module,
+        "time",
         SimpleNamespace(monotonic=lambda: clock[0], time_ns=lambda: int(clock[0] * 1e9)),
     )
     limiter = ratelimit_module.RateLimiter()

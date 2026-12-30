@@ -3,16 +3,16 @@
 Reads need a valid moderator session. Writes also need the ``X-CSRF-Token``
 header that matches the session (same token as the dashboard forms use).
 """
+
 from __future__ import annotations
 
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse
 
 from .. import __version__
 from ..logging_system import emit_event
-from ..models import STATUS_REVIEW, strip_location_fields
+from ..models import STATUS_REVIEW, effective_clean_pct, strip_location_fields
 from .deps import check_csrf, get_session
 from .settings_utils import parse_settings
 
@@ -36,6 +36,9 @@ def _iso(value: Any) -> Any:
 async def _mod_session(request: Request) -> dict[str, Any]:
     session = get_session(request)
     if not session:
+        from ..monitoring.metrics import record_auth_failure
+
+        record_auth_failure("unauthenticated")
         raise HTTPException(status_code=401, detail="Sign in with Discord.")
     return session
 
@@ -46,6 +49,9 @@ def _check_access(request: Request, session: dict[str, Any], guild_id: int) -> N
         return
     allowed = {int(g) for g in session.get("admin_guilds", [])}
     if int(guild_id) not in allowed:
+        from ..monitoring.metrics import record_auth_failure
+
+        record_auth_failure("forbidden")
         raise HTTPException(status_code=403, detail="You do not have permission to manage this server.")
 
 
@@ -61,6 +67,19 @@ def _moderator_view(row: dict[str, Any] | None) -> dict[str, Any] | None:
     if not isinstance(row, dict):
         return row
     clean = {k: v for k, v in row.items() if k not in ("ip_hash", "subnet_hash", "fingerprint_hash", "token_hash")}
+    if clean.get("clean_pct") is not None:
+        display_pct = effective_clean_pct(
+            clean.get("clean_pct"),
+            status=str(clean.get("status") or ""),
+            points=clean.get("points") or 0,
+            alt_decision=str(clean.get("alt_decision") or ""),
+            alt_confidence=clean.get("alt_confidence") or 0.0,
+        )
+        clean["clean_pct"] = display_pct
+        if isinstance(clean.get("card"), dict):
+            card = dict(clean["card"])
+            card["clean_pct"] = display_pct
+            clean["card"] = card
     if isinstance(clean.get("card"), dict):
         clean["card"] = strip_location_fields(clean["card"])
     return clean
@@ -80,6 +99,9 @@ def _audit_view(row: dict[str, Any] | None) -> dict[str, Any] | None:
 
 def _require_api_csrf(request: Request) -> None:
     if not check_csrf(request, request.headers.get("x-csrf-token")):
+        from ..monitoring.metrics import record_auth_failure
+
+        record_auth_failure("csrf")
         raise HTTPException(status_code=403, detail="CSRF check failed.")
 
 
@@ -146,9 +168,14 @@ async def api_settings_put(request: Request, guild_id: int):
             details={"changed": sorted(changed.keys()), "via": "api"},
         )
         await emit_event(
-            request.app.state.repo, guild_id, "admin.config_changed",
-            moderator_id=int(session["uid"]), moderator_name=session.get("uname") or "",
-            decision="settings updated", risk="low", detection="api",
+            request.app.state.repo,
+            guild_id,
+            "admin.config_changed",
+            moderator_id=int(session["uid"]),
+            moderator_name=session.get("uname") or "",
+            decision="settings updated",
+            risk="low",
+            detection="api",
             summary="Server configuration changed through the API",
             details={"changed": sorted(changed.keys())},
         )
@@ -179,10 +206,17 @@ async def api_approve(request: Request, guild_id: int, verification_id: str):
     if row is None:
         raise HTTPException(status_code=409, detail="This verification is not in the review queue.")
     await emit_event(
-        repo, guild_id, "admin.moderator_action",
-        moderator_id=int(session["uid"]), moderator_name=session.get("uname") or "",
-        user_id=int(verification["discord_id"]), username=verification.get("username") or "",
-        decision="approved", risk="medium", detection="api", summary="Moderator approved a held verification",
+        repo,
+        guild_id,
+        "admin.moderator_action",
+        moderator_id=int(session["uid"]),
+        moderator_name=session.get("uname") or "",
+        user_id=int(verification["discord_id"]),
+        username=verification.get("username") or "",
+        decision="approved",
+        risk="medium",
+        detection="api",
+        summary="Moderator approved a held verification",
         details={"verification_id": str(verification_id), "note": note},
     )
     return {"verification": _iso(_moderator_view(row))}
@@ -208,10 +242,17 @@ async def api_confirm_alt(request: Request, guild_id: int, verification_id: str)
         verification_id, actor_id=int(session["uid"]), actor_name=session.get("uname") or "", note=note
     )
     await emit_event(
-        repo, guild_id, "admin.moderator_action",
-        moderator_id=int(session["uid"]), moderator_name=session.get("uname") or "",
-        user_id=int(verification["discord_id"]), username=verification.get("username") or "",
-        decision="alt confirmed", risk="high", detection="api", summary="Moderator confirmed an alt account",
+        repo,
+        guild_id,
+        "admin.moderator_action",
+        moderator_id=int(session["uid"]),
+        moderator_name=session.get("uname") or "",
+        user_id=int(verification["discord_id"]),
+        username=verification.get("username") or "",
+        decision="alt confirmed",
+        risk="high",
+        detection="api",
+        summary="Moderator confirmed an alt account",
         details={"verification_id": str(verification_id), "note": note},
     )
     return {"verification": _iso(_moderator_view(row))}
@@ -253,9 +294,15 @@ async def api_appeal_decide(request: Request, guild_id: int, appeal_id: str, dec
     if not appeal or int(appeal["guild_id"]) != int(guild_id):
         raise HTTPException(status_code=404, detail="Appeal not found.")
     if decision == "approve":
-        rows = [r for r in await repo.list_verifications_by_discord(int(appeal["discord_id"]), limit=10) if int(r["guild_id"]) == int(guild_id)]
+        rows = [
+            r
+            for r in await repo.list_verifications_by_discord(int(appeal["discord_id"]), limit=10)
+            if int(r["guild_id"]) == int(guild_id)
+        ]
         if any(r.get("rejection_code") == "prohibited_connection" for r in rows):
-            raise HTTPException(status_code=409, detail="A confirmed unsupported network rejection cannot be overridden.")
+            raise HTTPException(
+                status_code=409, detail="A confirmed unsupported network rejection cannot be overridden."
+            )
     note = ""
     try:
         body = await request.json()
@@ -264,15 +311,26 @@ async def api_appeal_decide(request: Request, guild_id: int, appeal_id: str, dec
     except Exception:
         pass
     row = await repo.resolve_appeal(
-        appeal_id, approve=(decision == "approve"), actor_id=int(session["uid"]), actor_name=session.get("uname") or "", note=note
+        appeal_id,
+        approve=(decision == "approve"),
+        actor_id=int(session["uid"]),
+        actor_name=session.get("uname") or "",
+        note=note,
     )
     if row is None:
         raise HTTPException(status_code=409, detail="Appeal was already resolved or cannot be approved.")
     await emit_event(
-        repo, guild_id, "admin.moderator_action",
-        moderator_id=int(session["uid"]), moderator_name=session.get("uname") or "",
-        user_id=int(appeal["discord_id"]), username=appeal.get("username") or "",
-        decision=decision, risk="medium", detection="api", summary=f"Moderator {decision}d an appeal",
+        repo,
+        guild_id,
+        "admin.moderator_action",
+        moderator_id=int(session["uid"]),
+        moderator_name=session.get("uname") or "",
+        user_id=int(appeal["discord_id"]),
+        username=appeal.get("username") or "",
+        decision=decision,
+        risk="medium",
+        detection="api",
+        summary=f"Moderator {decision}d an appeal",
         details={"appeal_id": str(appeal_id), "note": note},
     )
     return {"appeal": _iso(row), "ok": True}

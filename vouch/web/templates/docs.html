@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Documentation · Vouch{% endblock %}
+{% block description %}Vouch documentation: verification flow, anti-alt engine, network intelligence providers, monitoring, security, deployment and troubleshooting.{% endblock %}
+{% block content %}
+<div class="page-narrow">
+  <p class="eyebrow">Documentation</p>
+  <h1>Vouch documentation</h1>
+  <p class="lede">Guides and reference material for server owners and operators. The repository documents contain the complete configuration reference.</p>
+
+  <div class="grid two">
+    <article class="card">
+      <h2>Getting started</h2>
+      <p>Invite the Discord bot, run <code>/cta verification setup</code>, then set the verified role and verification channel. Members receive a private one-time link and verify in the browser.</p>
+      <ul class="plain-list small">
+        <li>Main guide: <a href="https://github.com/quadton/vouch/blob/main/README.md" rel="noopener noreferrer">README.md</a></li>
+        <li>Deployment: <a href="https://github.com/quadton/vouch/blob/main/docs/DEPLOYMENT.md" rel="noopener noreferrer">Deployment guide</a></li>
+        <li>Configuration: <a href="https://github.com/quadton/vouch/blob/main/.env.example" rel="noopener noreferrer">.env.example</a></li>
+      </ul>
+    </article>
+    <article class="card">
+      <h2>Anti-alt architecture</h2>
+      <p>The provider-independent engine is the single authority for account correlation. It uses versioned fingerprint observations, network history and relationships with explicit decay and retrieval outcomes.</p>
+      <ul class="plain-list small">
+        <li><a href="https://github.com/quadton/vouch/blob/main/docs/ANTI_ALT.md" rel="noopener noreferrer">Anti-alt architecture</a></li>
+        <li><a href="https://github.com/quadton/vouch/blob/main/docs/PROVIDERS.md" rel="noopener noreferrer">Provider configuration</a></li>
+        <li><a href="https://github.com/quadton/vouch/blob/main/docs/MONITORING.md" rel="noopener noreferrer">Monitoring and alerting</a></li>
+      </ul>
+    </article>
+    <article class="card">
+      <h2>Operations</h2>
+      <p>Run migrations safely, understand retention, and use health checks and alerts in production.</p>
+      <ul class="plain-list small">
+        <li><a href="https://github.com/quadton/vouch/blob/main/docs/MIGRATIONS.md" rel="noopener noreferrer">Database migrations and backup</a></li>
+        <li><a href="https://github.com/quadton/vouch/blob/main/docs/TROUBLESHOOTING.md" rel="noopener noreferrer">Troubleshooting</a></li>
+        <li><a href="https://github.com/quadton/vouch/blob/main/SECURITY.md" rel="noopener noreferrer">Security overview</a></li>
+      </ul>
+    </article>
+    <article class="card">
+      <h2>Moderation</h2>
+      <p>Moderators review held accounts with private profile cards, approve real members, confirm alt accounts, and resolve appeals. Every action is written to the audit log.</p>
+      <ul class="plain-list small">
+        <li>Review queue: approve or confirm an alt</li>
+        <li>Appeals: approve or deny with a note</li>
+        <li>Banned list: manual additions for name checks</li>
+        <li>Settings: thresholds, weights, retention and anti-alt policy</li>
+        <li>Audit log: a full record of changes</li>
+      </ul>
+    </article>
+  </div>
+
+  <section class="card">
+    <h2>Monitoring endpoints</h2>
+    <dl class="kv">
+      <dt><code>GET /health/live</code></dt><dd>Liveness only. Does not depend on providers.</dd>
+      <dt><code>GET /health/ready</code></dt><dd>Readiness. Returns 503 when the database is not reachable.</dd>
+      <dt><code>GET /health</code></dt><dd>Coarse report of database, providers and bot status. No secrets or internal addresses.</dd>
+      <dt><code>GET /metrics</code></dt><dd>Prometheus exposition. Needs the monitoring token or a superadmin session.</dd>
+    </dl>
+  </section>
+
+  <section class="card">
+    <h2>Need help?</h2>
+    <p>Open an issue or a private security report in the <a href="https://github.com/quadton/vouch" rel="noopener noreferrer">Vouch repository</a>. Members can <a href="/appeal">appeal a verification decision</a>.</p>
+  </section>
+</div>
+{% endblock %}

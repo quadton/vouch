@@ -1,0 +1,288 @@
+{% extends "dashboard/base_dash.html" %}
+{% block title %}Monitoring · Vouch{% endblock %}
+{% block crumb_global %}Monitoring{% endblock %}
+{% block dash_content %}
+<div class="page-title-row">
+  <div>
+    <p class="eyebrow">Platform operations</p>
+    <h1>Monitoring</h1>
+  </div>
+  <span class="badge {{ 'ok' if health.status == 'ok' else ('degraded' if health.status == 'degraded' else 'fail') }}">{{ health.status }}</span>
+</div>
+<p class="muted small">Live values from this process and current dependency checks. Counters cover <strong>{{ snapshot.counter_scope }}</strong>. No historical time series is invented: incident history comes from stored incidents only.</p>
+
+<div class="monitor-grid">
+  <section class="card">
+    <h2>Application</h2>
+    <ul class="status-list">
+      <li><span>Overall</span><span class="badge {{ 'ok' if health.status == 'ok' else ('degraded' if health.status == 'degraded' else 'fail') }}">{{ health.status }}</span></li>
+      <li><span>Version</span><span class="mono">{{ health.version }}</span></li>
+      <li><span>Environment</span><span class="mono">{{ health.environment }}</span></li>
+      <li><span>Uptime</span><span>{% if health.uptime_seconds is not none %}{{ (health.uptime_seconds / 3600)|round(2) }} h{% else %}-{% endif %}</span></li>
+    </ul>
+  </section>
+  <section class="card">
+    <h2>Database</h2>
+    <ul class="status-list">
+      <li><span>Connection</span><span class="badge {{ 'ok' if health.database.status == 'ok' else 'fail' }}">{{ health.database.status }}</span></li>
+      <li><span>Check latency</span><span>{% if health.database.latency_ms is not none %}{{ health.database.latency_ms }} ms{% else %}-{% endif %}</span></li>
+      <li><span>Connection failures</span><span>{{ snapshot.database.connection_failures|int }}</span></li>
+      <li><span>Average query</span><span>{{ '%.1f'|format(snapshot.database.query.avg * 1000) }} ms</span></li>
+    </ul>
+  </section>
+  <section class="card">
+    <h2>Providers</h2>
+    <ul class="status-list">
+      <li><span>Status</span><span class="badge {{ 'ok' if health.providers.status == 'ok' else ('degraded' if health.providers.status == 'degraded' else 'unknown') }}">{{ health.providers.status }}</span></li>
+      <li><span>Configured</span><span>{{ health.providers.configured }}</span></li>
+      <li><span>Circuit open</span><span>{{ health.providers.failing }}</span></li>
+    </ul>
+  </section>
+  <section class="card">
+    <h2>Discord bot</h2>
+    <ul class="status-list">
+      <li><span>Gateway</span><span class="badge {{ 'online' if health.discord_bot.connected else 'unknown' }}">{{ health.discord_bot.status }}</span></li>
+      <li><span>Last heartbeat</span><span>{% if health.discord_bot.last_seen_age_seconds is not none %}{{ health.discord_bot.last_seen_age_seconds }} s ago{% else %}not recorded{% endif %}</span></li>
+    </ul>
+  </section>
+  <section class="card">
+    <h2>Cloudflare</h2>
+    <ul class="status-list">
+      <li><span>Trusted client IP</span><span class="badge {{ 'ok' if health.cloudflare.trusted_client_ip == 'enabled' else 'unknown' }}">{{ health.cloudflare.trusted_client_ip }}</span></li>
+      <li><span>Origin lock</span><span class="badge {{ 'ok' if health.cloudflare.origin_lock == 'enabled' else 'unknown' }}">{{ health.cloudflare.origin_lock }}</span></li>
+      <li><span>Turnstile</span><span class="badge {{ 'ok' if health.cloudflare.turnstile == 'enabled' else 'unknown' }}">{{ health.cloudflare.turnstile }}</span></li>
+      <li><span>Turnstile outage policy</span><span class="mono">{{ health.cloudflare.turnstile_unavailable_policy }}</span></li>
+      <li><span>Security events</span><span class="badge {{ 'ok' if health.cloudflare.security_events == 'enabled' else 'unknown' }}">{{ health.cloudflare.security_events }}</span></li>
+      <li><span>Verified IP ranges</span><span>{{ health.cloudflare.ip_range_count }} ({{ health.cloudflare.ip_range_source }})</span></li>
+      <li><span>Last event poll</span><span>{% if health.cloudflare.events_last_success_at %}{{ health.cloudflare.events_last_success_at }}{% else %}not recorded{% endif %}</span></li>
+    </ul>
+    {% if snapshot.cloudflare.events %}
+      <h3>Security events by action</h3>
+      <div class="bar-chart">
+        {% set max_e = snapshot.cloudflare.events.values()|max %}
+        {% for name, count in snapshot.cloudflare.events.items() %}
+          <div class="bar-row">
+            <span class="bar-label">{{ name }}</span>
+            <progress max="{{ max_e }}" value="{{ count }}"></progress>
+            <span class="bar-value">{{ count|int }}</span>
+          </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <p class="small muted">No Cloudflare security events collected in this process. Polling is optional and needs a zone token.</p>
+    {% endif %}
+    {% if snapshot.cloudflare.turnstile %}
+      <h3>Turnstile checks</h3>
+      <ul class="status-list">
+        {% for name, count in snapshot.cloudflare.turnstile.items() %}
+          <li><span>{{ name }}</span><span>{{ count|int }}</span></li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+  </section>
+</div>
+
+<div class="monitor-grid">
+  <section class="card">
+    <h2>Resources</h2>
+    <div class="metric-big">{{ (snapshot.resources.memory_bytes / 1048576)|round(1) }} <span class="small muted">MB</span></div>
+    <div class="metric-sub">Resident memory</div>
+    <ul class="status-list">
+      <li><span>CPU</span><span>{{ '%.1f'|format(snapshot.resources.cpu_percent) }}%</span></li>
+      <li><span>Event-loop lag</span><span>{{ '%.1f'|format(snapshot.resources.event_loop_lag_seconds * 1000) }} ms</span></li>
+      <li><span>In-flight requests</span><span>{{ snapshot.http.in_flight|int }}</span></li>
+    </ul>
+  </section>
+  <section class="card">
+    <h2>HTTP requests</h2>
+    <div class="metric-big">{{ snapshot.http.total_requests|int }}</div>
+    <div class="metric-sub">Requests since process start</div>
+    <ul class="status-list">
+      <li><span>5xx error rate</span><span class="badge {{ 'fail' if snapshot.http.error_rate_5xx > 0.05 else 'ok' }}">{{ '%.2f'|format(snapshot.http.error_rate_5xx * 100) }}%</span></li>
+      <li><span>4xx / 5xx</span><span>{{ snapshot.http.errors_4xx|int }} / {{ snapshot.http.errors_5xx|int }}</span></li>
+      <li><span>Rate-limit rejections</span><span>{{ snapshot.http.rate_limit_rejections|int }}</span></li>
+    </ul>
+  </section>
+  <section class="card">
+    <h2>Latency</h2>
+    <ul class="status-list">
+      <li><span>Average</span><span>{{ '%.0f'|format(snapshot.http.latency.avg * 1000) }} ms</span></li>
+      <li><span>p50</span><span>{{ '%.0f'|format(snapshot.http.latency.p50 * 1000) }} ms</span></li>
+      <li><span>p95</span><span>{{ '%.0f'|format(snapshot.http.latency.p95 * 1000) }} ms</span></li>
+      <li><span>p99</span><span>{{ '%.0f'|format(snapshot.http.latency.p99 * 1000) }} ms</span></li>
+    </ul>
+  </section>
+  <section class="card">
+    <h2>Verification</h2>
+    <div class="metric-big">{{ snapshot.verification.attempts|int }}</div>
+    <div class="metric-sub">Checks processed since process start</div>
+    <ul class="status-list">
+      <li><span>Approved</span><span>{{ snapshot.verification.approved|int }}</span></li>
+      <li><span>Manual review</span><span>{{ snapshot.verification.manual_review|int }}</span></li>
+      <li><span>Blocked</span><span>{{ snapshot.verification.blocked|int }}</span></li>
+      <li><span>Retry</span><span>{{ snapshot.verification.retry|int }}</span></li>
+      <li><span>Provider unavailable</span><span>{{ snapshot.verification.provider_unavailable|int }}</span></li>
+      <li><span>Average processing</span><span>{{ '%.0f'|format(snapshot.verification.duration.avg * 1000) }} ms</span></li>
+    </ul>
+  </section>
+</div>
+
+<div class="grid two">
+  <section class="card">
+    <h2>Anti-alt decisions</h2>
+    {% if snapshot.anti_alt.decisions %}
+      {% set max_d = snapshot.anti_alt.decisions.values()|max %}
+      <div class="bar-chart">
+        {% for name, count in snapshot.anti_alt.decisions.items() %}
+          <div class="bar-row">
+            <span class="bar-label">{{ name }}</span>
+            <progress max="{{ max_d }}" value="{{ count }}"></progress>
+            <span class="bar-value">{{ count|int }}</span>
+          </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="empty-state">No anti-alt decisions recorded in this process yet.</div>
+    {% endif %}
+    <ul class="status-list">
+      <li><span>Strong detections</span><span>{{ snapshot.anti_alt.strong|int }}</span></li>
+      <li><span>Manual review or degraded</span><span>{{ snapshot.anti_alt.manual_review|int }}</span></li>
+      <li><span>Expired historical evidence</span><span>{{ snapshot.anti_alt.expired_evidence|int }}</span></li>
+      <li><span>Average similarity</span><span>{{ '%.3f'|format(snapshot.anti_alt.similarity.avg) }}</span></li>
+    </ul>
+  </section>
+  <section class="card">
+    <h2>Anti-alt retrieval and evidence</h2>
+    {% if snapshot.anti_alt.retrieval_failures %}
+      {% set max_r = snapshot.anti_alt.retrieval_failures.values()|max %}
+      <div class="bar-chart">
+        {% for name, count in snapshot.anti_alt.retrieval_failures.items() %}
+          <div class="bar-row">
+            <span class="bar-label">{{ name }}</span>
+            <progress max="{{ max_r }}" value="{{ count }}"></progress>
+            <span class="bar-value">{{ count|int }}</span>
+          </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="empty-state">No evidence retrieval failures recorded. Every retrieval returned a clear outcome.</div>
+    {% endif %}
+    <h3>Evidence categories</h3>
+    {% if snapshot.anti_alt.categories %}
+      {% set max_c = snapshot.anti_alt.categories.values()|max %}
+      <div class="bar-chart">
+        {% for name, count in snapshot.anti_alt.categories.items() %}
+          <div class="bar-row">
+            <span class="bar-label">{{ name }}</span>
+            <progress max="{{ max_c }}" value="{{ count }}"></progress>
+            <span class="bar-value">{{ count|int }}</span>
+          </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="empty-state">No evidence records yet.</div>
+    {% endif %}
+  </section>
+</div>
+
+<section class="card">
+  <h2>Provider response times</h2>
+  {% if snapshot.providers %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Provider</th><th>Success</th><th>Failed</th><th>Timeout</th><th>Cache hit / miss</th><th>Avg latency</th><th>p95</th><th>Circuit</th></tr></thead>
+        <tbody>
+          {% for p in snapshot.providers %}
+            <tr>
+              <td><strong>{{ p.provider }}</strong></td>
+              <td>{{ p.requests.success|int }}</td>
+              <td>{{ p.requests.failed|int }}</td>
+              <td>{{ p.requests.timeout|int }}</td>
+              <td>{{ p.cache_hits|int }} / {{ p.cache_misses|int }}</td>
+              <td>{{ '%.0f'|format(p.latency_avg * 1000) }} ms</td>
+              <td>{{ '%.0f'|format(p.latency_p95 * 1000) }} ms</td>
+              <td><span class="badge {{ 'fail' if p.circuit_open else 'ok' }}">{{ 'open' if p.circuit_open else 'closed' }}</span></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="empty-state">No provider lookups have run in this process yet. Local datasets work without external providers.</div>
+  {% endif %}
+</section>
+
+<div class="grid two">
+  <section class="card">
+    <h2>Verification failure reasons</h2>
+    {% if snapshot.verification.failure_reasons %}
+      {% set max_f = snapshot.verification.failure_reasons.values()|max %}
+      <div class="bar-chart">
+        {% for name, count in snapshot.verification.failure_reasons.items() %}
+          <div class="bar-row">
+            <span class="bar-label">{{ name }}</span>
+            <progress max="{{ max_f }}" value="{{ count }}"></progress>
+            <span class="bar-value">{{ count|int }}</span>
+          </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="empty-state">No verification failures recorded in this process.</div>
+    {% endif %}
+  </section>
+  <section class="card">
+    <h2>Background workers</h2>
+    {% if snapshot.resources.background_task_failures %}
+      {% set max_w = snapshot.resources.background_task_failures.values()|max %}
+      <div class="bar-chart">
+        {% for name, count in snapshot.resources.background_task_failures.items() %}
+          <div class="bar-row">
+            <span class="bar-label">{{ name }}</span>
+            <progress max="{{ max_w }}" value="{{ count }}"></progress>
+            <span class="bar-value">{{ count|int }}</span>
+          </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="empty-state">No background worker failures recorded in this process.</div>
+    {% endif %}
+    <h3>Alert rules</h3>
+    {% if snapshot.alerts %}
+      <ul class="status-list">
+        {% for kind, info in snapshot.alerts.items() %}
+          <li><span>{{ kind }}</span><span class="badge {{ 'fail' if info.active else 'ok' }}">{{ 'active' if info.active else 'clear' }}</span></li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <div class="empty-state">Alert rules have not been evaluated yet. The first evaluation runs shortly after startup.</div>
+    {% endif %}
+  </section>
+</div>
+
+<section class="card">
+  <h2>Recent operational incidents</h2>
+  {% if snapshot.incidents %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>When</th><th>Kind</th><th>Severity</th><th>Summary</th><th>Value</th></tr></thead>
+        <tbody>
+          {% for inc in snapshot.incidents %}
+            <tr>
+              <td class="small muted">{{ inc.created_at|dt }}</td>
+              <td class="small"><strong>{{ inc.kind }}</strong></td>
+              <td><span class="badge {{ 'critical' if inc.severity == 'critical' else 'warning' }}">{{ inc.severity }}</span></td>
+              <td class="small">{{ inc.summary }}</td>
+              <td class="small mono">{{ inc.value }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if not snapshot.incident_history_available %}
+      <p class="small muted">These incidents are from this process only. Stored incident history appears here after the database records incidents.</p>
+    {% endif %}
+  {% else %}
+    <div class="empty-state">No operational incidents have been recorded. Alerts and incidents appear here when a configured threshold is breached.</div>
+  {% endif %}
+</section>
+{% endblock %}

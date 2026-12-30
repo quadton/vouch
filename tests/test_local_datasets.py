@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import asyncio
 import datetime as dt
 import json
 
-import httpx
 import pytest
 
 from vouch.intel.base import CLASS_CONFIRMED_TOR, CLASS_HOSTING, STATE_CONFIRMED_PROHIBITED, STATE_UNKNOWN
@@ -30,13 +28,15 @@ def _tor_lines(start_third: int = 1, count: int = 550) -> list[str]:
 
 
 def test_parsers_validate_reject_malformed_and_deduplicate():
-    raw = "\n".join([
-        "# comment",
-        "100.42.29.161",
-        "100.42.29.161",  # duplicate
-        "2001:4860:4860::8888",
-        "",
-    ]).encode()
+    raw = "\n".join(
+        [
+            "# comment",
+            "100.42.29.161",
+            "100.42.29.161",  # duplicate
+            "2001:4860:4860::8888",
+            "",
+        ]
+    ).encode()
     entries = parse_tor_exit_list(raw)
     assert entries == {"100.42.29.161", "2001:4860:4860::8888"}
     with pytest.raises(ValueError):
@@ -49,26 +49,34 @@ def test_parsers_validate_reject_malformed_and_deduplicate():
     with pytest.raises(ValueError):
         parse_cidr_text_list(b"3.0.0.0/15\nbad-cidr\n")
 
-    aws = parse_aws_ranges(json.dumps({
-        "prefixes": [{"ip_prefix": "3.0.0.0/15"}],
-        "ipv6_prefixes": [{"ipv6_prefix": "2600:1f00::/24"}],
-    }).encode())
+    aws = parse_aws_ranges(
+        json.dumps(
+            {
+                "prefixes": [{"ip_prefix": "3.0.0.0/15"}],
+                "ipv6_prefixes": [{"ipv6_prefix": "2600:1f00::/24"}],
+            }
+        ).encode()
+    )
     assert aws == {"3.0.0.0/15", "2600:1f00::/24"}
     with pytest.raises(ValueError):
         parse_aws_ranges(b"{}")
-    gcp = parse_gcp_ranges(json.dumps({"prefixes": [{"ipv4Prefix": "34.64.0.0/10"}, {"ipv6Prefix": "2600:1900::/28"}]}).encode())
+    gcp = parse_gcp_ranges(
+        json.dumps({"prefixes": [{"ipv4Prefix": "34.64.0.0/10"}, {"ipv6Prefix": "2600:1900::/28"}]}).encode()
+    )
     assert gcp == {"34.64.0.0/10", "2600:1900::/28"}
 
 
 def test_cidr_set_merges_duplicates_and_handles_ipv4_ipv6_and_mapped_addresses():
-    raw = "\n".join([
-        "3.5.0.0/16",
-        "3.5.0.0/16",
-        "3.5.1.0/24",
-        "3.6.0.0/16",
-        "2001:db8:1::/48",
-        "2001:db8:1::/64",
-    ])
+    raw = "\n".join(
+        [
+            "3.5.0.0/16",
+            "3.5.0.0/16",
+            "3.5.1.0/24",
+            "3.6.0.0/16",
+            "2001:db8:1::/48",
+            "2001:db8:1::/64",
+        ]
+    )
     cidrs = CIDRSet.from_text(raw, allow_addresses=False)
     assert "3.5.0.1" in cidrs
     assert "3.5.1.50" in cidrs
@@ -84,7 +92,10 @@ def test_cidr_set_merges_duplicates_and_handles_ipv4_ipv6_and_mapped_addresses()
 def _write_dataset(directory, name: str, filename: str, lines: list[str], *, last_success: dt.datetime | None = None):
     directory.mkdir(parents=True, exist_ok=True)
     (directory / filename).write_text("\n".join(lines) + "\n", encoding="utf-8")
-    meta = {"name": name, "last_success": (last_success or dt.datetime.now(dt.timezone.utc)).isoformat(timespec="seconds")}
+    meta = {
+        "name": name,
+        "last_success": (last_success or dt.datetime.now(dt.timezone.utc)).isoformat(timespec="seconds"),
+    }
     (directory / f"{name}.meta.json").write_text(json.dumps(meta), encoding="utf-8")
 
 

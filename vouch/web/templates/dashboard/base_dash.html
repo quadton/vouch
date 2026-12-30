@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block body_class %}dashboard{% endblock %}
+{% block main_class %}dash-main-wrap{% endblock %}
+{% block content %}
+<div class="dash-shell">
+  {% include "dashboard/_nav.html" %}
+  <div class="dash-main">
+    <div class="dash-topbar">
+      <button class="icon-button sidebar-toggle" type="button" data-sidebar-toggle aria-controls="sidebar" aria-expanded="false" aria-label="Toggle navigation">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      </button>
+      <nav class="breadcrumbs" aria-label="Breadcrumb">
+        <a href="/dashboard">Dashboard</a>
+        {% if guild %}
+          <span aria-hidden="true">/</span>
+          <a href="/dashboard/guild/{{ guild.id }}">{{ guild.name or ('Server ' ~ guild.id) }}</a>
+          <span aria-hidden="true">/</span>
+          <strong>{% block crumb %}{{ active|capitalize }}{% endblock %}</strong>
+        {% else %}
+          <span aria-hidden="true">/</span>
+          <strong>{% block crumb_global %}Monitoring{% endblock %}</strong>
+        {% endif %}
+      </nav>
+    </div>
+    <div class="dash-content">
+      {% block dash_content %}{% endblock %}
+    </div>
+  </div>
+</div>
+{% endblock %}

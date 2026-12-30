@@ -12,6 +12,7 @@ References:
 - https://ipinfo.io/developers/max-api
 - https://ipinfo.io/developers/ipinfo-api
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -134,30 +135,174 @@ def parse_ipinfo_response(data: Any, *, observed_at: Any = None) -> ProviderResu
 
     evidence: list[Evidence] = []
     if vpn is True:
-        evidence.append(Evidence(CLASS_CONFIRMED_VPN, "ipinfo", "ipinfo", 0.9, 0.9, "fresh", EVIDENCE_DIRECT_PROVIDER, detail="privacy.vpn", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_CONFIRMED_VPN,
+                "ipinfo",
+                "ipinfo",
+                0.9,
+                0.9,
+                "fresh",
+                EVIDENCE_DIRECT_PROVIDER,
+                detail="privacy.vpn",
+                observed_at=now,
+            )
+        )
     if proxy is True:
-        evidence.append(Evidence(CLASS_CONFIRMED_PROXY, "ipinfo", "ipinfo", 0.88, 0.9, "fresh", EVIDENCE_DIRECT_PROVIDER, detail="privacy.proxy", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_CONFIRMED_PROXY,
+                "ipinfo",
+                "ipinfo",
+                0.88,
+                0.9,
+                "fresh",
+                EVIDENCE_DIRECT_PROVIDER,
+                detail="privacy.proxy",
+                observed_at=now,
+            )
+        )
     if tor is True:
-        evidence.append(Evidence(CLASS_CONFIRMED_TOR, "ipinfo", "ipinfo", 0.93, 0.92, "fresh", EVIDENCE_DIRECT_PROVIDER, detail="privacy.tor", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_CONFIRMED_TOR,
+                "ipinfo",
+                "ipinfo",
+                0.93,
+                0.92,
+                "fresh",
+                EVIDENCE_DIRECT_PROVIDER,
+                detail="privacy.tor",
+                observed_at=now,
+            )
+        )
     if residential is True:
-        evidence.append(Evidence(CLASS_CONFIRMED_PROXY, "ipinfo", "ipinfo", 0.85, 0.85, "fresh", EVIDENCE_DIRECT_PROVIDER, detail="privacy.residential_proxy", observed_at=now))
-        evidence.append(Evidence(CLASS_RESIDENTIAL_PROXY_SUSPICION, "ipinfo", "ipinfo", 0.8, 0.8, "fresh", EVIDENCE_DIRECT_PROVIDER, detail="privacy.residential_proxy", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_CONFIRMED_PROXY,
+                "ipinfo",
+                "ipinfo",
+                0.85,
+                0.85,
+                "fresh",
+                EVIDENCE_DIRECT_PROVIDER,
+                detail="privacy.residential_proxy",
+                observed_at=now,
+            )
+        )
+        evidence.append(
+            Evidence(
+                CLASS_RESIDENTIAL_PROXY_SUSPICION,
+                "ipinfo",
+                "ipinfo",
+                0.8,
+                0.8,
+                "fresh",
+                EVIDENCE_DIRECT_PROVIDER,
+                detail="privacy.residential_proxy",
+                observed_at=now,
+            )
+        )
     if hosting is True:
-        evidence.append(Evidence(CLASS_HOSTING, "ipinfo", "ipinfo", 0.78, 0.75, "fresh", EVIDENCE_DIRECT_PROVIDER, detail="privacy.hosting", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_HOSTING,
+                "ipinfo",
+                "ipinfo",
+                0.78,
+                0.75,
+                "fresh",
+                EVIDENCE_DIRECT_PROVIDER,
+                detail="privacy.hosting",
+                observed_at=now,
+            )
+        )
     if relay is True:
         # A relay is not automatically a Tor exit. Keep it as hosting/context.
-        evidence.append(Evidence(CLASS_HOSTING, "ipinfo", "ipinfo", 0.5, 0.55, "fresh", EVIDENCE_DIRECT_PROVIDER, detail="privacy.relay", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_HOSTING,
+                "ipinfo",
+                "ipinfo",
+                0.5,
+                0.55,
+                "fresh",
+                EVIDENCE_DIRECT_PROVIDER,
+                detail="privacy.relay",
+                observed_at=now,
+            )
+        )
     # Company type is contextual ASN evidence, not a prohibited classification.
     if company_type == "hosting":
-        evidence.append(Evidence(CLASS_HOSTING, "ipinfo", "ipinfo", 0.6, 0.6, "fresh", "asn_inference", detail="company.type hosting", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_HOSTING,
+                "ipinfo",
+                "ipinfo",
+                0.6,
+                0.6,
+                "fresh",
+                "asn_inference",
+                detail="company.type hosting",
+                observed_at=now,
+            )
+        )
     elif company_type in {"education", "university"}:
-        evidence.append(Evidence(CLASS_EDUCATION, "ipinfo", "ipinfo", 0.65, 0.6, "fresh", "asn_inference", detail="company.type education", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_EDUCATION,
+                "ipinfo",
+                "ipinfo",
+                0.65,
+                0.6,
+                "fresh",
+                "asn_inference",
+                detail="company.type education",
+                observed_at=now,
+            )
+        )
     elif company_type in {"business", "government", "military"}:
-        evidence.append(Evidence(CLASS_CORPORATE, "ipinfo", "ipinfo", 0.55, 0.55, "fresh", "asn_inference", detail="company.type business", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_CORPORATE,
+                "ipinfo",
+                "ipinfo",
+                0.55,
+                0.55,
+                "fresh",
+                "asn_inference",
+                detail="company.type business",
+                observed_at=now,
+            )
+        )
     elif company_type == "isp":
-        evidence.append(Evidence(CLASS_RESIDENTIAL, "ipinfo", "ipinfo", 0.55, 0.55, "fresh", "asn_inference", detail="company.type isp", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_RESIDENTIAL,
+                "ipinfo",
+                "ipinfo",
+                0.55,
+                0.55,
+                "fresh",
+                "asn_inference",
+                detail="company.type isp",
+                observed_at=now,
+            )
+        )
     if mobile is True:
-        evidence.append(Evidence(CLASS_MOBILE, "ipinfo", "ipinfo", 0.7, 0.65, "fresh", "asn_inference", detail="carrier data", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_MOBILE,
+                "ipinfo",
+                "ipinfo",
+                0.7,
+                0.65,
+                "fresh",
+                "asn_inference",
+                detail="carrier data",
+                observed_at=now,
+            )
+        )
 
     if not privacy_available:
         return ProviderResult(
@@ -214,7 +359,14 @@ class IPinfoProvider(ResilientProvider):
     dataset_family = "ipinfo"
     supports_privacy = True
 
-    def __init__(self, token: str = "", *, timeout: float = 4.0, retry: RetrySettings | None = None, base_url: str = IPINFO_BASE_URL) -> None:
+    def __init__(
+        self,
+        token: str = "",
+        *,
+        timeout: float = 4.0,
+        retry: RetrySettings | None = None,
+        base_url: str = IPINFO_BASE_URL,
+    ) -> None:
         settings = retry or RetrySettings(timeout=timeout)
         super().__init__(retry=settings)
         self._token = token

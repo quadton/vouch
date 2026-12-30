@@ -83,8 +83,11 @@ async def begin(app, repo, oauth, settings, *, raw="flow-token", uid=OLD_ID, use
 
 async def test_provider_outage_enters_retry_without_accusation_or_hashes_then_recovers():
     unavailable = ProviderResult(
-        provider="static", dataset_family="static", status=STATUS_UNAVAILABLE,
-        error="timeout", privacy_available=True,
+        provider="static",
+        dataset_family="static",
+        status=STATUS_UNAVAILABLE,
+        error="timeout",
+        privacy_available=True,
     )
     app, repo, oauth, settings = make_flow(intel_obj=None, provider_result=unavailable)
     intel_service: IntelService = app.state.intel
@@ -131,11 +134,16 @@ async def test_provider_outage_enters_retry_without_accusation_or_hashes_then_re
 async def test_intel_failure_policies_review_and_block_never_grant_role():
     for policy, expected_status in (("review", "review"), ("block", "blocked")):
         unavailable = ProviderResult(
-            provider="static", dataset_family="static", status=STATUS_UNAVAILABLE,
-            error="outage", privacy_available=True,
+            provider="static",
+            dataset_family="static",
+            status=STATUS_UNAVAILABLE,
+            error="outage",
+            privacy_available=True,
         )
         app, repo, oauth, settings = make_flow(
-            intel_obj=None, provider_result=unavailable, intel_failure_policy=policy,
+            intel_obj=None,
+            provider_result=unavailable,
+            intel_failure_policy=policy,
         )
         client, csrf = await begin(app, repo, oauth, settings, raw=f"policy-{policy}")
         resp = run_check(client, csrf, PUBLIC_IP, fp="policy-fp")
@@ -153,7 +161,9 @@ async def test_intel_failure_policies_review_and_block_never_grant_role():
 
 async def test_unknown_or_missing_privacy_fields_never_approved():
     unknown = ProviderResult(
-        provider="static", dataset_family="static", status=STATUS_OK,
+        provider="static",
+        dataset_family="static",
+        status=STATUS_OK,
         privacy_available=False,
     )
     app, repo, oauth, settings = make_flow(intel_obj=None, provider_result=unknown)
@@ -238,10 +248,17 @@ async def test_prohibited_connection_cannot_be_reused_or_refreshed(client, setti
 
 
 async def test_high_fraud_score_only_is_review_not_vpn_rejection():
-    risky = parse_ipqs_response({
-        "success": True, "vpn": False, "proxy": False, "tor": False,
-        "fraud_score": 99, "recent_abuse": True, "bot_status": True,
-    })
+    risky = parse_ipqs_response(
+        {
+            "success": True,
+            "vpn": False,
+            "proxy": False,
+            "tor": False,
+            "fraud_score": 99,
+            "recent_abuse": True,
+            "bot_status": True,
+        }
+    )
     app, repo, oauth, settings = make_flow(intel_obj=None, provider_result=risky)
     client, csrf = await begin(app, repo, oauth, settings, raw="fraud-token")
     resp = run_check(client, csrf, PUBLIC_IP, fp="fraud-fp")
@@ -275,13 +292,18 @@ async def test_unsupported_privacy_plan_falls_back_to_local_only():
     from vouch.intel.base import STATUS_UNSUPPORTED
 
     unsupported = ProviderResult(
-        provider="ipinfo", dataset_family="ipinfo", status=STATUS_UNSUPPORTED,
-        error="privacy fields not included", privacy_available=False,
+        provider="ipinfo",
+        dataset_family="ipinfo",
+        status=STATUS_UNSUPPORTED,
+        error="privacy fields not included",
+        privacy_available=False,
     )
-    intel_obj = IntelService([
-        LocalProvider(enable_free_geo=False),
-        StaticProvider(unsupported, family="ipinfo"),
-    ])
+    intel_obj = IntelService(
+        [
+            LocalProvider(enable_free_geo=False),
+            StaticProvider(unsupported, family="ipinfo"),
+        ]
+    )
     app, repo, oauth, settings = make_flow(intel_obj=intel_obj)
     client, csrf = await begin(app, repo, oauth, settings, raw="unsupported-plan-token")
     data = run_check(client, csrf, PUBLIC_IP, fp="unsupported-plan-fp").json()
@@ -293,18 +315,26 @@ async def test_unsupported_plan_with_outage_still_retries():
     from vouch.intel.base import STATUS_UNSUPPORTED
 
     unsupported = ProviderResult(
-        provider="ipinfo", dataset_family="ipinfo", status=STATUS_UNSUPPORTED,
-        error="privacy fields not included", privacy_available=False,
+        provider="ipinfo",
+        dataset_family="ipinfo",
+        status=STATUS_UNSUPPORTED,
+        error="privacy fields not included",
+        privacy_available=False,
     )
     unavailable = ProviderResult(
-        provider="ipqs", dataset_family="ipqs", status=STATUS_UNAVAILABLE,
-        error="timeout", privacy_available=True,
+        provider="ipqs",
+        dataset_family="ipqs",
+        status=STATUS_UNAVAILABLE,
+        error="timeout",
+        privacy_available=True,
     )
-    intel_obj = IntelService([
-        LocalProvider(enable_free_geo=False),
-        StaticProvider(unsupported, family="ipinfo"),
-        StaticProvider(unavailable, family="ipqs"),
-    ])
+    intel_obj = IntelService(
+        [
+            LocalProvider(enable_free_geo=False),
+            StaticProvider(unsupported, family="ipinfo"),
+            StaticProvider(unavailable, family="ipqs"),
+        ]
+    )
     app, repo, oauth, settings = make_flow(intel_obj=intel_obj)
     client, csrf = await begin(app, repo, oauth, settings, raw="mixed-plan-token")
     data = run_check(client, csrf, PUBLIC_IP, fp="mixed-plan-fp").json()
@@ -350,8 +380,13 @@ async def test_mobile_carrier_shared_ip_never_creates_alt_match():
     await issue_token(repo, settings, "mobile-token", OLD_ID)
     ip_hash, subnet_hash = ip_hashes(settings.hash_pepper, PUBLIC_IP)
     await repo.upsert_hashes(
-        GUILD_ID, 777, "banneduser", "00000000-0000-0000-0000-000000000777",
-        {"ip": ip_hash, "subnet": subnet_hash}, "banned", dt.datetime.now(UTC) + dt.timedelta(days=90),
+        GUILD_ID,
+        777,
+        "banneduser",
+        "00000000-0000-0000-0000-000000000777",
+        {"ip": ip_hash, "subnet": subnet_hash},
+        "banned",
+        dt.datetime.now(UTC) + dt.timedelta(days=90),
     )
     client = TestClient(app)
     csrf = start_verification(client, oauth, repo, settings, "mobile-token", OLD_ID, user(OLD_ID, "newmobile"))
@@ -368,8 +403,13 @@ async def test_weak_network_only_block_is_downgraded_to_review():
     await issue_token(repo, settings, "weaknet-token", OLD_ID)
     ip_hash, subnet_hash = ip_hashes(settings.hash_pepper, PUBLIC_IP)
     await repo.upsert_hashes(
-        GUILD_ID, 778, "oldbanned", "00000000-0000-0000-0000-000000000778",
-        {"ip": ip_hash, "subnet": subnet_hash}, "banned", dt.datetime.now(UTC) + dt.timedelta(days=90),
+        GUILD_ID,
+        778,
+        "oldbanned",
+        "00000000-0000-0000-0000-000000000778",
+        {"ip": ip_hash, "subnet": subnet_hash},
+        "banned",
+        dt.datetime.now(UTC) + dt.timedelta(days=90),
     )
     client = TestClient(app)
     csrf = start_verification(client, oauth, repo, settings, "weaknet-token", OLD_ID, user(OLD_ID, "unrelatedname"))
@@ -381,7 +421,7 @@ async def test_weak_network_only_block_is_downgraded_to_review():
     assert await repo.pending_role_grants() == []
     row = await repo.get_verification(data["verification_id"])
     assert row["status"] == "review"
-    assert any(l["discord_id"] == 778 for l in row["card"]["linked_accounts"])
+    assert any(link["discord_id"] == 778 for link in row["card"]["linked_accounts"])
 
 
 # ---------------------------------------------------------------------------
@@ -393,7 +433,9 @@ async def test_pepper_rotation_matches_old_hashes_and_versioned_fingerprint_is_s
     old_pepper = "old-pepper-value-for-tests-1234567890"
     new_pepper = "new-pepper-value-for-tests-0987654321"
     app, repo, oauth, settings = make_flow(
-        intel_obj=FakeIntel(), hash_pepper=new_pepper, hash_pepper_previous=old_pepper,
+        intel_obj=FakeIntel(),
+        hash_pepper=new_pepper,
+        hash_pepper_previous=old_pepper,
     )
     await repo.ensure_guild(GUILD_ID, "Test Server")
     await issue_token(repo, settings, "rotation-token", OLD_ID)
@@ -401,16 +443,22 @@ async def test_pepper_rotation_matches_old_hashes_and_versioned_fingerprint_is_s
     old_ip, old_subnet = ip_hashes(old_pepper, PUBLIC_IP)
     old_fp = fingerprint_hash(old_pepper, fp)
     await repo.upsert_hashes(
-        GUILD_ID, 880, "oldmember", "00000000-0000-0000-0000-000000000880",
+        GUILD_ID,
+        880,
+        "oldmember",
+        "00000000-0000-0000-0000-000000000880",
         {"ip": old_ip, "subnet": old_subnet, "fingerprint": old_fp},
-        "verified", dt.datetime.now(UTC) + dt.timedelta(days=90),
+        "verified",
+        dt.datetime.now(UTC) + dt.timedelta(days=90),
     )
     client = TestClient(app)
     csrf = start_verification(client, oauth, repo, settings, "rotation-token", OLD_ID, user(OLD_ID, "newmember2"))
     resp = client.post(
         "/api/verify/check",
         json={
-            "fingerprint": fp, "device_fingerprint": "stable-dev", "timezone": "America/New_York",
+            "fingerprint": fp,
+            "device_fingerprint": "stable-dev",
+            "timezone": "America/New_York",
             "fingerprint_version": "2",
         },
         headers={"X-CSRF-Token": csrf, "X-Forwarded-For": PUBLIC_IP},

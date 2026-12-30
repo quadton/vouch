@@ -1,40 +1,208 @@
 {% extends "base.html" %}
-{% block title %}CTA Verification · Secure server access{% endblock %}
+{% block title %}Vouch · Discord verification and anti-alt protection{% endblock %}
+{% block description %}Vouch is a privacy-first Discord security platform. Verify real members, correlate alt accounts with explainable evidence, detect VPN and proxy connections, and monitor every check.{% endblock %}
 {% block content %}
-<section class="hero">
-  <p class="eyebrow">CTA Verification · Privacy-first server security</p>
-  <h1>Verify real members. Keep alt accounts out.</h1>
-  <p class="lede">CTA Verification checks new members for duplicate accounts, unsupported network connections and ban evasion. It stores only salted hashes and coarse connection data. Raw network addresses and device fingerprints are never saved.</p>
-  <div class="hero-actions">
-    <a class="button" href="/dashboard">Open the moderator dashboard</a>
-    <a class="button secondary" href="/security">See exactly what we collect</a>
+<section class="hero" id="product">
+  <div class="hero-copy">
+    <p class="eyebrow">Discord verification · Anti-alt · Network intelligence</p>
+    <h1>Verify real members. Keep alt accounts out.</h1>
+    <p class="lede">Vouch combines private one-time Discord verification, explainable account correlation and optional network intelligence. It shows moderators why an account was held, keeps raw data out of storage and stays reliable when a provider is down.</p>
+    <div class="hero-actions">
+      <a class="button" href="/dashboard">Open the dashboard</a>
+      <a class="button secondary" href="/docs">Read the documentation</a>
+    </div>
+    <ul class="hero-points">
+      <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg> No raw IP or fingerprint storage</li>
+      <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg> Works without paid providers</li>
+      <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg> Clear review reasons</li>
+    </ul>
+  </div>
+  <div class="product-preview" role="img" aria-label="Preview of a Vouch review queue showing verification outcomes and evidence categories">
+    <div class="preview-bar">
+      <span class="preview-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+      <span class="preview-title">Vouch · Review queue</span>
+    </div>
+    <div class="preview-body">
+      <div class="preview-row">
+        <div class="preview-row-main">
+          <span class="preview-avatar">A</span>
+          <div>
+            <div class="preview-name">New member</div>
+            <div class="preview-meta">Ready to pass · account age and device checks</div>
+            <div class="preview-meter"><i class="meter-92"></i></div>
+          </div>
+        </div>
+        <span class="badge approved">Approved</span>
+      </div>
+      <div class="preview-row">
+        <div class="preview-row-main">
+          <span class="preview-avatar">B</span>
+          <div>
+            <div class="preview-name">Held account</div>
+            <div class="preview-meta">Browser and network signals need a moderator check</div>
+            <div class="preview-meter"><i class="meter-58 warn"></i></div>
+          </div>
+        </div>
+        <span class="badge review">Review</span>
+      </div>
+      <div class="preview-row">
+        <div class="preview-row-main">
+          <span class="preview-avatar">C</span>
+          <div>
+            <div class="preview-name">Blocked attempt</div>
+            <div class="preview-meta">Strong independent evidence · two categories</div>
+            <div class="preview-meter"><i class="meter-24 bad"></i></div>
+          </div>
+        </div>
+        <span class="badge blocked">Blocked</span>
+      </div>
+      <div class="preview-panel">
+        <h3>Why an account is held</h3>
+        <div class="preview-kv">
+          <span>Device similarity</span><span>probabilistic</span>
+          <span>Shared network</span><span>weak signal</span>
+          <span>Conflicts</span><span>reduce confidence</span>
+          <span>Retrieval failure</span><span>never clean</span>
+        </div>
+      </div>
+    </div>
   </div>
 </section>
 
-<section class="grid three">
-  <article class="card">
-    <h2>For members</h2>
-    <p>Join the server. Open your private one-time link. Sign in with Discord. The check takes a few seconds.</p>
-  </article>
-  <article class="card">
-    <h2>For moderators</h2>
-    <p>Review held accounts with a clear score and security profile card. Approve real people. Confirm alts with one click.</p>
-  </article>
-  <article class="card">
-    <h2>For privacy</h2>
-    <p>No analytics. No raw network address storage. Hashes expire in 90 days by default. Review cards expire in 30 days.</p>
-  </article>
+<section class="section" id="features">
+  <div class="section-head">
+    <p class="eyebrow">Capabilities</p>
+    <h2>Everything a server needs to verify members</h2>
+    <p>Each part works on its own. Use local detection only, or add network intelligence providers when you have keys.</p>
+  </div>
+  <div class="feature-grid">
+    <article class="feature-card">
+      <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M5 19l3-3M16 8l3-3"/></svg></span>
+      <h3>Advanced anti-alt detection</h3>
+      <p>Weighted, versioned browser-signal similarity with historical decay, conflict handling and multi-category evidence gates.</p>
+    </article>
+    <article class="feature-card">
+      <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a10 10 0 100 20 10 10 0 000-20z"/><path d="M2 12h20M12 2c3 3 3 17 0 20M12 2c-3 3-3 17 0 20"/></svg></span>
+      <h3>Multi-provider IP intelligence</h3>
+      <p>Optional IPQS, IPinfo, MaxMind and IP2Proxy checks with strict response validation, retries, circuit breakers and local Tor and hosting ranges.</p>
+    </article>
+    <article class="feature-card">
+      <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span>
+      <h3>Automated verification</h3>
+      <p>Private one-time links, Discord OAuth2 with PKCE and single-use state, automatic role grants and final decisions on confirmed VPN, proxy or Tor connections.</p>
+    </article>
+    <article class="feature-card">
+      <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="7" height="7" rx="1"/><rect x="14" y="4" width="7" height="7" rx="1"/><rect x="3" y="15" width="7" height="7" rx="1"/><path d="M14 18h7M17.5 14.5v7"/></svg></span>
+      <h3>Account correlation</h3>
+      <p>Link accounts by device signals, repeated network overlap, names and prior outcomes. Shared households, schools, libraries and carrier NAT do not trigger automatic bans.</p>
+    </article>
+    <article class="feature-card">
+      <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span>
+      <h3>Moderation workflows</h3>
+      <p>Review queue, profile cards, appeals, flag clearing, banned list and audit log. Every action is recorded and every role or ban is applied by the bot.</p>
+    </article>
+    <article class="feature-card">
+      <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-2.9 8.4-7 10-4.1-1.6-7-5.5-7-10V6l7-3z"/></svg></span>
+      <h3>Configurable security policies</h3>
+      <p>Server owners set thresholds, signal weights, retention, account-age limits, log categories and the anti-alt review policy. Safe defaults work out of the box.</p>
+    </article>
+    <article class="feature-card">
+      <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></span>
+      <h3>Operational monitoring</h3>
+      <p>Structured logs, Prometheus metrics, health checks, optional Sentry error tracking and threshold alerts with incident history.</p>
+    </article>
+  </div>
 </section>
 
-<section class="card">
-  <h2>How the score works</h2>
-  <p>Every signal adds points. The total sets the verdict:</p>
-  <ul class="plain-list">
-    <li><strong>0–24</strong> — pass. The verified role is granted.</li>
-    <li><strong>25–54</strong> — moderator review. The account is held.</li>
-    <li><strong>55+</strong> — block.</li>
-  </ul>
-  <p><strong>Confirmed VPN, proxy and Tor connections are always rejected immediately.</strong> They do not enter the review queue and do not get a retry page. Disconnect from the service and ask a moderator for a new private link.</p>
-  <p class="muted">Clean percentage = 100 − points, clamped to 0–100. Server owners can change thresholds and every weight in the dashboard.</p>
+<section class="section" id="how-it-works">
+  <div class="section-head">
+    <p class="eyebrow">How it works</p>
+    <h2>From join to decision in four steps</h2>
+    <p>The member sees a short, private check. Moderators see a clear outcome and the reason for it.</p>
+  </div>
+  <div class="flow">
+    <article class="flow-step">
+      <span class="step-num">1</span>
+      <h3>Private link</h3>
+      <p>A new member gets a one-time link by direct message or from the verify panel. Links are never posted in public channels.</p>
+    </article>
+    <article class="flow-step">
+      <span class="step-num">2</span>
+      <h3>Discord sign-in</h3>
+      <p>Discord OAuth2 confirms the account. The server checks the account belongs to the member who opened the link.</p>
+    </article>
+    <article class="flow-step">
+      <span class="step-num">3</span>
+      <h3>Privacy-safe checks</h3>
+      <p>The browser builds a categorized fingerprint locally. The server hashes it, combines it with network intelligence and evaluates correlation evidence.</p>
+    </article>
+    <article class="flow-step">
+      <span class="step-num">4</span>
+      <h3>Clear outcome</h3>
+      <p>Pass grants the verified role. Uncertain evidence goes to a moderator. Strong evidence blocks. Confirmed VPN, proxy or Tor connections end the check.</p>
+    </article>
+  </div>
+</section>
+
+<section class="section" id="security">
+  <div class="split">
+    <div>
+      <p class="eyebrow">Security and privacy</p>
+      <h2>Designed to keep less data, not more</h2>
+      <p class="lede">Vouch stores HMAC-SHA256 hashes and coarse categories. It does not keep raw network addresses, raw fingerprints, email addresses or provider responses.</p>
+      <ul class="check-list">
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg> Raw values exist in memory for one check only. Hashes expire on a server-set schedule.</li>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg> Moderators see connection categories and reasons. They never see city, country, network name or organization.</li>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg> Forwarded headers are trusted only from configured proxy networks. Session cookies are signed, HTTP-only and SameSite.</li>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg> Every dashboard write needs a valid session, guild permission and CSRF token. All SQL uses parameters.</li>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg> Private, loopback, reserved and documentation addresses are never sent to external providers.</li>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg> CSP, HSTS, frame denial, no-store caching and strict body-size limits are enabled by default.</li>
+      </ul>
+      <div class="button-row">
+        <a class="button secondary" href="/security">See the full data list</a>
+        <a class="button ghost" href="/privacy">Privacy notice</a>
+      </div>
+    </div>
+    <div class="card subtle">
+      <h3>Evidence handling model</h3>
+      <dl class="kv">
+        <dt>Raw address</dt><dd>Hashed at the start of the check. Never stored or logged.</dd>
+        <dt>Browser fingerprint</dt><dd>Categorized signals become keyed digests with an algorithm version.</dd>
+        <dt>History</dt><dd>Expires on schedule. Old evidence decays and cannot independently cause a strong decision.</dd>
+        <dt>Provider outage</dt><dd>Never treated as clean and never treated as confirmed VPN use.</dd>
+        <dt>Database outage</dt><dd>Anti-alt retrieval failure marks the check degraded. It is retried or sent to review. It is never a clean pass.</dd>
+      </dl>
+      <p class="small muted">Read the full architecture in the <a href="/docs">documentation</a>.</p>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="monitoring">
+  <div class="section-head">
+    <p class="eyebrow">Operations</p>
+    <h2>Monitoring you can trust because it is real</h2>
+    <p>Vouch reports only values it measures. When data has not been collected yet, the dashboard says so. It never displays invented uptime or performance numbers.</p>
+  </div>
+  <div class="split">
+    <div class="monitor-preview">
+      <div class="monitor-tile"><h3>Health</h3><p>Separate liveness, readiness and diagnostic checks. Database failures return a clear not-ready state. Provider outages are reported apart from application errors.</p></div>
+      <div class="monitor-tile"><h3>Metrics</h3><p>Prometheus endpoint with request, latency, verification, anti-alt, provider and infrastructure metrics. No user IDs, IP addresses or fingerprints as labels.</p></div>
+      <div class="monitor-tile"><h3>Errors</h3><p>Optional Sentry integration with release and environment tags. Events are scrubbed of cookies, tokens, headers, addresses and fingerprints.</p></div>
+      <div class="monitor-tile"><h3>Alerts</h3><p>Threshold and duration rules for error rate, latency, verification failures, retrieval failures, provider outages and memory. Optional Discord webhook delivery with deduplication.</p></div>
+    </div>
+    <div class="card subtle">
+      <h3>What the dashboard shows</h3>
+      <ul class="plain-list small">
+        <li>Application, database, provider and Discord bot status</li>
+        <li>Request volume, 4xx and 5xx totals, average and p50/p95/p99 latency</li>
+        <li>Verification outcomes, failure reasons and processing time</li>
+        <li>Anti-alt decisions, strong detections, retrieval failures and expired evidence</li>
+        <li>Provider request outcomes, cache hits, latency and circuit state</li>
+        <li>Memory, CPU, event-loop lag, uptime and background worker failures</li>
+        <li>Recent operational incidents stored by the deployment</li>
+      </ul>
+      <p class="small muted">Counters cover the current process lifetime. Historical incidents are stored when the database is available. Access is limited to platform administrators.</p>
+    </div>
+  </div>
 </section>
 {% endblock %}

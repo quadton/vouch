@@ -49,6 +49,9 @@ If a secret leaks: revoke the Discord token or client secret in the Developer Po
 - **Open redirect protection**: `next` must be a local path (no scheme, protocol-relative or backslash paths).
 - **Rate limits**: verify check 8/min (`VERIFY_CHECK_RATE_LIMIT`, `VERIFY_CHECK_WINDOW_SECONDS`), account-scoped check 12/min, OAuth login and callback 20/min (`OAUTH_RATE_LIMIT`, `OAUTH_WINDOW_SECONDS`), appeal submit 5 per 5 min (`APPEAL_RATE_LIMIT`, `APPEAL_WINDOW_SECONDS`), 10 attempts per verification. Redis is used when `REDIS_URL` is set; otherwise an in-memory limiter with progressive cooldown applies. The key uses the validated client address only, so spoofed forwarding headers cannot bypass limits.
 - **Trusted proxy handling**: forwarding headers (`Forwarded`, `X-Forwarded-For`, `X-Real-IP`) are used only when `TRUST_PROXY_HEADERS=true` AND the direct TCP peer is inside `TRUSTED_PROXY_CIDRS`. Chains are parsed strictly, walked from the trusted side, normalized (IPv4-mapped IPv6), and malformed chains are rejected. An empty or invalid CIDR list fails closed (ignores headers). `TRUST_PROXY_HEADERS=true` alone does not trust all clients.
+- **Cloudflare client IP**: `CF-Connecting-IP` is trusted only when `TRUST_CLOUDFLARE_HEADERS=true` AND the direct TCP peer is inside a verified official Cloudflare IPv4/IPv6 range (bundled list, validated override file or validated refresh). From a Cloudflare peer the header is authoritative and `X-Forwarded-For`/`Forwarded` are ignored; from any other peer Cloudflare headers are ignored. Malformed values are rejected. `CLOUDFLARE_ONLY=true` optionally rejects non-Cloudflare socket peers (loopback excepted).
+- **Cloudflare Turnstile**: optional for verification check and appeal forms. Tokens are validated server-side with Siteverify (success, hostname, action, challenge age, single-use replay cache). The secret stays in server environment only. Siteverify outages fail closed with HTTP 503 unless the operator explicitly sets `TURNSTILE_UNAVAILABLE_POLICY=allow`; OAuth, CSRF, rate limits and anti-alt checks still apply. CSP adds only `https://challenges.cloudflare.com` while Turnstile is enabled.
+- **Cloudflare free-plan controls**: prepared WAF and rate-limit rules use only free-plan features; no paid ruleset, add-on, trial or upgrade is requested. `docs/CLOUDFLARE.md` records the account audit and current limitations.
 - **Security headers**: strict Content-Security-Policy (`default-src 'self'`, no inline scripts), `X-Frame-Options: DENY`, `x-content-type-options: nosniff`, strict referrer policy, no-store on private routes, HSTS when HTTPS and `COOKIE_SECURE=true` (or explicit `HSTS_SECONDS`), no CORS allow-origin.
 - **Request limits and safe errors**: request body size is capped by `MAX_REQUEST_BYTES` (413); validation errors do not expose internals; unhandled errors return a generic 500 without stack traces, environment values or provider secrets.
 - **Moderator authorization**: the dashboard trusts only guilds where Discord reports `MANAGE_GUILD` (or `owner`) at login, intersected with configured guilds, plus optional `SUPERADMIN_IDS`. It does not trust user-supplied guild IDs. Moderator JSON API strips `ip_hash`, `subnet_hash`, `fingerprint_hash` and `token_hash`.
@@ -66,7 +69,7 @@ If a secret leaks: revoke the Discord token or client secret in the Developer Po
 - Optional ip-api.com free lookup when `ENABLE_FREE_GEO_LOOKUP=true` (default false). It uses the free HTTP endpoint and is coarse context only; it never confirms a clean connection or triggers a mandatory rejection.
 - Supabase PostgreSQL. Enable row level security or network restrictions so the database is not publicly reachable. Use a dedicated database user for Vouch.
 
-No other services. No analytics, no advertising, no third-party scripts on any page. Private, loopback, reserved and documentation addresses are never sent to external providers.
+No other services. No analytics, no advertising, no third-party scripts on any page except Cloudflare Turnstile when the operator enables it. Turnstile validation does not forward the visitor IP to Siteverify. Private, loopback, reserved and documentation addresses are never sent to external providers. Cloudflare, when used as a proxy, processes visitor IP addresses as part of its service and does not make them anonymous.
 
 ## Known limits
 
@@ -84,3 +87,53 @@ No other services. No analytics, no advertising, no third-party scripts on any p
 ## Reporting a vulnerability
 
 Report security issues privately to the owner (Genesis, GitHub `quadton` org) through GitHub security advisories on the repository. Do not open a public issue with exploit details. Please include steps to reproduce and the affected version. We aim to respond within 72 hours.
+
+
+## Platform upgrade security controls (December 2026)
+
+### Monitoring and diagnostics
+
+- `/health/live` and `/health/ready` expose only status and coarse component checks. Database errors show only the exception class, never connection strings, hostnames, addresses, stack traces or secrets.
+- `/health` reports coarse component status only. Providers and bot status are distinguishable from database failure.
+- `/metrics` requires a constant-time token match (`MONITORING_TOKEN` via bearer or `X-Monitoring-Token`) or a superadmin session. Unauthenticated requests get `401`; other authenticated users get `403`.
+- `/dashboard/monitoring` is restricted to `SUPERADMIN_IDS`.
+- Prometheus labels are low-cardinality only (method, route template, status/status class, provider, classification, reason, source, category). Discord IDs, IP addresses, usernames, raw fingerprints, tokens and secrets are never labels.
+- Structured JSON logs redact sensitive keys (`authorization`, `cookie`, `token`, `secret`, `password`, `ip`, `fingerprint`, `signals`, `evidence`, hashes and similar) before emission.
+- Optional Sentry uses SDK data collection controls that disable user info, cookies, HTTP bodies and query parameters, plus a second scrubber (`before_send`) that removes user objects, cookies, query strings, bodies, credentials, CSRF headers, IPs, usernames, tokens, fingerprints and breadcrumb data. Initialization errors never log the DSN. Sentry is disabled when the DSN is empty, `SENTRY_ENABLED=false` or `environment=test`.
+- Alert webhooks contain only kind, severity, a short summary and a coarse value, with `allowed_mentions` set to parse nothing.
+
+### Startup and secret validation
+
+- In production (`VOUCH_ENV`/`ENVIRONMENT` not `test` or `development`), the web app refuses to start with `RuntimeError` listing missing mandatory variable names (never values): `SESSION_SECRET`, `HASH_PEPPER`, `PUBLIC_BASE_URL`, and `DATABASE_URL`/Discord OAuth credentials when the app must create those clients itself.
+- Secrets are read only from environment variables. `.env` is git-ignored and `.env.example` contains no real values.
+- Secret rotation for `HASH_PEPPER`, `SESSION_SECRET`, OAuth/provider keys and the Discord bot token is documented in `docs/DEPLOYMENT.md` and `docs/TROUBLESHOOTING.md`.
+
+### Anti-alt fail-closed behavior
+
+- Critical anti-alt retrieval failures return explicit `RetrievalOutcome` values and never become clean approvals. Degraded assessments do not store hashes, do not grant roles and do not auto-ban. `ANTI_ALT_RETRIEVAL_FAILURE_POLICY` selects `retry` (default) or `review`; strong independent evidence still blocks.
+- Database queries use bound parameters; dynamic column names in `update_guild`/`update_verification` come from allowlists. A bandit `B608` finding on those two statements is reviewed as a false positive and annotated with `# nosec B608`.
+- The `"0.0.0.0"` string in IP normalization is a fail-closed sentinel, not a bind address (`# nosec B104` reviewed).
+
+### Dependency audit (2026-12-29)
+
+Tools: `pip-audit`, `bandit`, `ruff`, `mypy` (new monitoring modules) in CI.
+
+Fixed by upgrading within compatible lines and validating with the full test suite:
+
+| Package | Before | After | Reason |
+|---|---|---|---|
+| fastapi | 0.115.6 | 0.170.3 | pulls fixed Starlette (1.11.2) resolving 7 Starlette advisories |
+| jinja2 | 3.1.4 | 3.1.6 | 3 advisories (CVE-2024-56201, CVE-2024-56326, CVE-2025-27516) |
+| python-multipart | 0.0.19 | 0.0.31 | 6 advisories including CVE-2026-24486 and multipart parsing issues |
+| python-dotenv | 1.0.1 | 1.2.2 | CVE-2026-28684 |
+| pillow | 11.0.0 | 13.0.0 | 55 of 56 advisories fixed |
+| pytest (dev/runtime test dep) | 8.3.4 | 9.0.3 | CVE-2025-71176 |
+| pytest-asyncio (dev) | 0.24.0 | 1.5.0 | compatibility with pytest 9 |
+
+**Accepted risk:** Pillow 13.0.0 has one advisory with no fixed release at audit time: `GHSA-rr9w-vmjp-9cg9` / `CVE-2026-137940` (ImageMath integer divide/modulo overflow on a crafted TIFF). Vouch uses Pillow only in `vouch/card.py` to draw the profile card and to open Discord avatar image bytes. It never uses `ImageMath`, never accepts member-uploaded image files, and never parses TIFF input from users. Residual risk is low. CI runs `pip-audit --ignore-vuln GHSA-rr9w-vmjp-9cg9`; remove the ignore and upgrade Pillow as soon as a fixed release exists. Review again on every dependency update.
+
+Bandit medium/high review: the only medium findings are the reviewed SQL allowlist statements and sentinel IP literals above. Low-severity `try/except/pass` and non-crypto `random` jitter findings are intentional optional-integration and retry-jitter handling.
+
+### CI and quality gates
+
+`.github/workflows/ci.yml` runs Ruff lint and format check, mypy on the new monitoring modules, Bandit at medium severity and higher, pip-audit, bytecode compile check, the full pytest suite, and PostgreSQL 16 migration validation (`scripts/validate_migrations.py`). No deployment job runs automatically and no secrets are printed in CI logs.

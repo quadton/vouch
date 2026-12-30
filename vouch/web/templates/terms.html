@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Terms of use · Vouch{% endblock %}
+{% block description %}Vouch terms of use for server owners and members.{% endblock %}
+{% block content %}
+<div class="page-narrow">
+  <p class="eyebrow">Legal</p>
+  <h1>Terms of use</h1>
+  <p class="lede">These terms describe how Vouch is provided. Each server owner sets their own rules for membership and moderation.</p>
+
+  <section class="card">
+    <h2>Service</h2>
+    <p>Vouch is a verification and moderation tool for Discord servers. It checks new members for duplicate accounts and unsupported network connections, and gives moderators tools to review decisions. Discord's own terms also apply.</p>
+  </section>
+  <section class="card">
+    <h2>Server owner responsibilities</h2>
+    <ul class="plain-list">
+      <li>Set a lawful basis and a privacy notice for your server. Use the <a href="/privacy">privacy notice draft</a> as a starting point.</li>
+      <li>Choose the retention periods, thresholds, signal weights and anti-alt policy for your server.</li>
+      <li>Do not use Vouch to harass members. Correlation evidence is probabilistic, not proof.</li>
+      <li>Keep provider API keys and secrets in server-side environment variables only.</li>
+    </ul>
+  </section>
+  <section class="card">
+    <h2>Member acknowledgements</h2>
+    <ul class="plain-list">
+      <li>Verification uses hashed network and browser signals. Raw values are not stored.</li>
+      <li>A hold for review is not an accusation. A moderator decides.</li>
+      <li>Confirmed VPN, proxy or Tor connections end the check. You can ask a moderator for a new link after changing your connection.</li>
+      <li>You can <a href="/appeal">appeal</a> a hold or block.</li>
+    </ul>
+  </section>
+  <section class="card">
+    <h2>Availability and changes</h2>
+    <p>Vouch is provided as is, without a warranty of uninterrupted service. Optional providers may be unavailable or may change their plans. Vouch reports outages instead of treating them as clean results.</p>
+    <p class="small muted">These terms are a template for server owners and are not legal advice.</p>
+  </section>
+</div>
+{% endblock %}

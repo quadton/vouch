@@ -6,6 +6,7 @@ and digest, exact IP and subnet) share category/group caps and are not
 double-counted. A single shared IP or a single fingerprint similarity never
 creates a confirmed alt decision.
 """
+
 from __future__ import annotations
 
 import datetime as dt
@@ -32,9 +33,7 @@ DECISION_SEVERITIES = (
     DECISION_MANUAL_REVIEW,
 )
 
-SHARED_NETWORK_TYPES = frozenset(
-    {"mobile_carrier", "public_wifi", "education_network", "corporate_network"}
-)
+SHARED_NETWORK_TYPES = frozenset({"mobile_carrier", "public_wifi", "education_network", "corporate_network"})
 MOBILE_WIFI_TYPES = frozenset({"mobile_carrier", "public_wifi"})
 
 STRENGTH_WEAK = "weak"
@@ -162,6 +161,8 @@ class AntiAltResult:
     strong_independent_categories: list[str] = field(default_factory=list)
     requires_block: bool = False
     requires_review: bool = False
+    degraded: bool = False
+    retrieval_failures: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -184,6 +185,8 @@ class AntiAltResult:
             "strong_independent_categories": list(self.strong_independent_categories),
             "requires_block": self.requires_block,
             "requires_review": self.requires_review,
+            "degraded": self.degraded,
+            "retrieval_failures": list(self.retrieval_failures),
             "evidence": [record.to_dict() for record in self.evidence],
         }
 
@@ -230,13 +233,15 @@ def evaluate_correlation(inp: CorrelationInput, config: AntiAltConfig | None = N
             continue
         if link.confidence <= 0 and link.source != "version_mismatch":
             continue
-        active_device_links += 1
+        source = link.source or "weighted_similarity"
+        is_version_mismatch = source == "version_mismatch"
+        if not is_version_mismatch:
+            active_device_links += 1
         related = int(link.related_account_id or 0)
         status = _normalize_status(link.status)
         if related:
             related_statuses[related] = status
         base_conf = _clamp(link.confidence if link.confidence > 0 else link.similarity)
-        source = link.source or "weighted_similarity"
         historical = bool(link.historical)
         conflicts = bool(link.conflicts or link.contradictions)
         confidence = base_conf
@@ -330,15 +335,16 @@ def evaluate_correlation(inp: CorrelationInput, config: AntiAltConfig | None = N
                 )
             if source != "version_mismatch":
                 current_device_meaningful = current_device_meaningful or confidence >= cfg.meaningful_category
-            if confidence > device_conf:
-                device_conf = confidence
-            if source == "version_mismatch":
+            if is_version_mismatch:
                 version_mismatch_only = version_mismatch_only or (
                     confidence < cfg.meaningful_category and not current_device_meaningful
                 )
-            if status in ("banned", "verified"):
-                result.related_accounts[related] = status
-            temporal_recurrences += max(0, int(link.distinct_days or 1) - 1)
+            else:
+                if confidence > device_conf:
+                    device_conf = confidence
+                if status in ("banned", "verified"):
+                    result.related_accounts[related] = status
+                temporal_recurrences += max(0, int(link.distinct_days or 1) - 1)
 
     # ----------------------------------------------------------------- network
     if network_suppressed:
@@ -539,16 +545,37 @@ def evaluate_correlation(inp: CorrelationInput, config: AntiAltConfig | None = N
 
     age = max(0.0, float(inp.account_age_days))
     context_records = [
-        ("account_age_pattern", 0.15 if age < 7 else (0.08 if age < 30 else 0.0),
-         f"Discord account is {age:.1f} days old", {"account_age_days": round(age, 2)}),
+        (
+            "account_age_pattern",
+            0.15 if age < 7 else (0.08 if age < 30 else 0.0),
+            f"Discord account is {age:.1f} days old",
+            {"account_age_days": round(age, 2)},
+        ),
         ("default_avatar", 0.05 if inp.default_avatar else 0.0, "account has the default avatar", {}),
-        ("repeated_attempts", min(0.15, 0.05 * max(0, inp.repeated_attempts - 2)) if inp.repeated_attempts >= 3 else 0.0,
-         "repeated verification attempts are a weak behavior pattern", {"attempts": int(inp.repeated_attempts)}),
-        ("invite_burst", 0.08 if inp.invite_burst >= 5 else 0.0, "multiple joins from the same invite", {"joins": int(inp.invite_burst)}),
-        ("recent_network_cluster", 0.08 if (inp.recent_ip_accounts >= 3 and not network_suppressed and not shared_network) else 0.0,
-         "several accounts recently used this network", {"accounts": int(inp.recent_ip_accounts)}),
-        ("prior_outcome_pattern", 0.12 if inp.prior_blocks > 0 or inp.prior_bans > 0 else 0.0,
-         "account has prior restricted verification outcomes", {"prior_blocks": int(inp.prior_blocks), "prior_bans": int(inp.prior_bans)}),
+        (
+            "repeated_attempts",
+            min(0.15, 0.05 * max(0, inp.repeated_attempts - 2)) if inp.repeated_attempts >= 3 else 0.0,
+            "repeated verification attempts are a weak behavior pattern",
+            {"attempts": int(inp.repeated_attempts)},
+        ),
+        (
+            "invite_burst",
+            0.08 if inp.invite_burst >= 5 else 0.0,
+            "multiple joins from the same invite",
+            {"joins": int(inp.invite_burst)},
+        ),
+        (
+            "recent_network_cluster",
+            0.08 if (inp.recent_ip_accounts >= 3 and not network_suppressed and not shared_network) else 0.0,
+            "several accounts recently used this network",
+            {"accounts": int(inp.recent_ip_accounts)},
+        ),
+        (
+            "prior_outcome_pattern",
+            0.12 if inp.prior_blocks > 0 or inp.prior_bans > 0 else 0.0,
+            "account has prior restricted verification outcomes",
+            {"prior_blocks": int(inp.prior_blocks), "prior_bans": int(inp.prior_bans)},
+        ),
     ]
     for evidence_type, value, reason, details in context_records:
         if value <= 0:
@@ -620,12 +647,7 @@ def evaluate_correlation(inp: CorrelationInput, config: AntiAltConfig | None = N
         "account": round(account_conf, 4),
     }
 
-    correlation = (
-        device_conf * 1.0
-        + network_conf * 0.55
-        + temporal_conf * 0.35
-        + account_conf * 0.20
-    )
+    correlation = device_conf * 1.0 + network_conf * 0.55 + temporal_conf * 0.35 + account_conf * 0.20
     if device_conflicts:
         correlation *= 0.85
     correlation = _clamp(correlation)
@@ -687,14 +709,10 @@ def evaluate_correlation(inp: CorrelationInput, config: AntiAltConfig | None = N
     elif inp.manipulation_flags and has_relation and correlation >= cfg.high_risk_threshold:
         decision = DECISION_MANUAL_REVIEW
         reasons.append("inconsistent or manipulated signals reduce confidence; manual review required")
-    elif result.version_mismatch and not current_device_meaningful and correlation < cfg.high_risk_threshold:
-        decision = DECISION_MANUAL_REVIEW
-        reasons.append("only older-version or mismatched fingerprint evidence exists; reassess manually")
     elif strong_gate:
         decision = DECISION_STRONG_ALT_EVIDENCE
         reasons.append(
-            "multiple independent evidence categories meet the strong correlation threshold: "
-            + ", ".join(independent)
+            "multiple independent evidence categories meet the strong correlation threshold: " + ", ".join(independent)
         )
     elif correlation >= cfg.high_risk_threshold:
         decision = DECISION_HIGH_RISK
@@ -750,9 +768,13 @@ def evaluate_correlation(inp: CorrelationInput, config: AntiAltConfig | None = N
     result.temporal_recurrences = temporal_recurrences
     result.stale_or_expired = stale
     result.requires_block = result.decision == DECISION_STRONG_ALT_EVIDENCE
-    result.requires_review = result.decision in (
-        DECISION_SUSPICIOUS,
-        DECISION_HIGH_RISK,
-        DECISION_MANUAL_REVIEW,
-    ) and has_relation
+    result.requires_review = (
+        result.decision
+        in (
+            DECISION_SUSPICIOUS,
+            DECISION_HIGH_RISK,
+            DECISION_MANUAL_REVIEW,
+        )
+        and has_relation
+    )
     return result

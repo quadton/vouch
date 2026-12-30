@@ -20,7 +20,7 @@ This server uses Vouch to check new members for alt accounts, VPNs, proxies and 
 
 ### What Vouch does not collect
 
-Vouch never stores your raw IP address, your email address or your raw browser fingerprint. The raw IP exists in server memory for one check and is then discarded. Vouch uses no analytics or advertising tools. The verify page loads no third-party scripts.
+Vouch never stores your raw IP address, your email address or your raw browser fingerprint. The raw IP exists in server memory for one check and is then discarded. Vouch uses no analytics or advertising tools. The verify page loads no third-party scripts, except Cloudflare Turnstile when the operator enables it for abuse protection. Turnstile validation does not send your IP address to Cloudflare Siteverify. When Cloudflare proxies the site, Cloudflare processes visitor IP addresses as part of its proxy and security service; this does not make IP addresses anonymous. Cloudflare's own data retention and logging controls are separate from Vouch.
 
 ### Why we collect it
 
@@ -61,3 +61,17 @@ Notes for the owner:
 - Vouch can use a keyed hash with a previous pepper during a controlled pepper rotation; the old hash still matches until the retention window ends.
 - Local data alone cannot confirm a clean connection; without a privacy-capable provider, members are held in a safe retry state, not approved.
 - Vouch does not store emails, so this notice never promises email protection it does not need to.
+
+
+### Operational monitoring data (platform upgrade)
+
+Vouch also collects limited operational data to keep the service healthy. It contains no verification evidence, raw IP addresses, fingerprints, usernames or Discord IDs:
+
+- **Structured logs**: request method, route template, status code, duration, request/correlation IDs, error types and operational event names. Sensitive fields and identifiers are redacted before logging.
+- **Prometheus metrics**: aggregate counters and histograms labelled only with low-cardinality values such as route template, method, status class, provider name, decision classification and failure source. Counters are in-process and reset on restart.
+- **Operational incidents** (`operational_incidents` table): alert kind, severity, a short generic summary, a coarse numeric value and timestamp. Retained for 30 days, then deleted by cleanup.
+- **Discord bot heartbeat** (`bot_heartbeats` table): bot instance ID, guild count, gateway latency and timestamps. No member data. Stale rows are deleted after 7 days.
+- **Optional Sentry error reports**: when the operator configures `SENTRY_DSN`, unhandled exceptions are sent with release and environment. User info, cookies, request bodies, query strings, authorization headers, CSRF tokens, IP addresses, usernames and fingerprints are disabled and scrubbed before sending. Sentry is disabled by default when no DSN is configured.
+- **Optional Discord alert webhook**: sends alert kind, severity and a coarse summary only. It never includes member data or verification evidence.
+
+These monitoring records are visible only to the deployment operator. Aggregate metrics are protected by `MONITORING_TOKEN` or a superadmin session; the monitoring dashboard is superadmin-only.

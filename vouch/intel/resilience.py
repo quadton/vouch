@@ -5,6 +5,7 @@ circuit breakers, concurrency limits, request deduplication, short-lived
 result caching and provider health tracking. Outages are never cached as clean
 results.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -12,11 +13,12 @@ import copy
 import datetime as dt
 import random
 import time
-from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
 
 import httpx
 
+from ..monitoring.metrics import record_provider_cache, record_provider_circuit
 from .base import (
     IPProvider,
     ProviderResult,
@@ -113,8 +115,12 @@ class ResilientProvider(IPProvider):
             "total_failures": self.circuit.total_failures,
             "successes": self.circuit.successes,
             "last_error": self.circuit.last_error,
-            "last_success_at": self.circuit.last_success_at.isoformat(timespec="seconds") if self.circuit.last_success_at else None,
-            "last_failure_at": self.circuit.last_failure_at.isoformat(timespec="seconds") if self.circuit.last_failure_at else None,
+            "last_success_at": self.circuit.last_success_at.isoformat(timespec="seconds")
+            if self.circuit.last_success_at
+            else None,
+            "last_failure_at": self.circuit.last_failure_at.isoformat(timespec="seconds")
+            if self.circuit.last_failure_at
+            else None,
             "open_seconds_remaining": max(0.0, round(self.circuit.opened_until - now, 1)) if open_now else 0.0,
         }
 
@@ -124,6 +130,7 @@ class ResilientProvider(IPProvider):
         self.circuit.successes += 1
         self.circuit.last_success_at = utc_now()
         self.circuit.last_error = ""
+        record_provider_circuit(self.name, False)
 
     def _record_failure(self, message: str, *, count_breaker: bool = True) -> None:
         self.circuit.last_error = message[:200]
@@ -134,15 +141,19 @@ class ResilientProvider(IPProvider):
         self.circuit.total_failures += 1
         if self.circuit.failures >= self.retry.circuit_failure_threshold:
             self.circuit.opened_until = time.monotonic() + self.retry.circuit_reset_seconds
+            record_provider_circuit(self.name, True)
 
     def _cache_get(self, key: str) -> ProviderResult | None:
         entry = self._cache.get(key)
         if not entry:
+            record_provider_cache(self.name, False)
             return None
         expires, result = entry
         if expires <= time.monotonic():
             self._cache.pop(key, None)
+            record_provider_cache(self.name, False)
             return None
+        record_provider_cache(self.name, True)
         return copy.deepcopy(result)
 
     def _cache_put(self, key: str, result: ProviderResult) -> None:
@@ -174,9 +185,7 @@ class ResilientProvider(IPProvider):
             privacy_available=self.supports_privacy,
         )
 
-    async def lookup_result(
-        self, ip: str, context: dict[str, Any] | None = None
-    ) -> ProviderResult:
+    async def lookup_result(self, ip: str, context: dict[str, Any] | None = None) -> ProviderResult:
         context = context or {}
         try:
             canonical = normalize_ip(ip)
@@ -218,6 +227,7 @@ class ResilientProvider(IPProvider):
     async def _run(self, ip: str, context: dict[str, Any]) -> ProviderResult:
         now = time.monotonic()
         if self.circuit.opened_until > now:
+            record_provider_circuit(self.name, True)
             return ProviderResult(
                 provider=self.name,
                 dataset_family=self.dataset_family or self.name,

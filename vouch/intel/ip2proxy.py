@@ -10,6 +10,7 @@ Response fields used: proxy_type, country_code, region_name, city_name, isp,
 asn, as_name. A proxy_type of VPN, TOR, PUB, WEB or DCH is interpreted
 explicitly; DCH alone is a hosting classification and never a VPN confirmation.
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -72,15 +73,75 @@ def parse_ip2proxy_response(data: Any, *, observed_at: Any = None) -> ProviderRe
     hosting = False if explicit_none else proxy_type == "DCH"
     evidence: list[Evidence] = []
     if vpn:
-        evidence.append(Evidence(CLASS_CONFIRMED_VPN, "ip2proxy", "ip2proxy", 0.88, 0.85, "fresh", EVIDENCE_DIRECT_PROVIDER, detail="proxy_type VPN", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_CONFIRMED_VPN,
+                "ip2proxy",
+                "ip2proxy",
+                0.88,
+                0.85,
+                "fresh",
+                EVIDENCE_DIRECT_PROVIDER,
+                detail="proxy_type VPN",
+                observed_at=now,
+            )
+        )
     if tor:
-        evidence.append(Evidence(CLASS_CONFIRMED_TOR, "ip2proxy", "ip2proxy", 0.92, 0.9, "fresh", EVIDENCE_DIRECT_PROVIDER, detail="proxy_type TOR", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_CONFIRMED_TOR,
+                "ip2proxy",
+                "ip2proxy",
+                0.92,
+                0.9,
+                "fresh",
+                EVIDENCE_DIRECT_PROVIDER,
+                detail="proxy_type TOR",
+                observed_at=now,
+            )
+        )
     if proxy:
-        evidence.append(Evidence(CLASS_CONFIRMED_PROXY, "ip2proxy", "ip2proxy", 0.85, 0.82, "fresh", EVIDENCE_DIRECT_PROVIDER, detail=f"proxy_type {proxy_type}", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_CONFIRMED_PROXY,
+                "ip2proxy",
+                "ip2proxy",
+                0.85,
+                0.82,
+                "fresh",
+                EVIDENCE_DIRECT_PROVIDER,
+                detail=f"proxy_type {proxy_type}",
+                observed_at=now,
+            )
+        )
     if residential:
-        evidence.append(Evidence(CLASS_RESIDENTIAL_PROXY_SUSPICION, "ip2proxy", "ip2proxy", 0.78, 0.78, "fresh", EVIDENCE_DIRECT_PROVIDER, detail="residential proxy classification", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_RESIDENTIAL_PROXY_SUSPICION,
+                "ip2proxy",
+                "ip2proxy",
+                0.78,
+                0.78,
+                "fresh",
+                EVIDENCE_DIRECT_PROVIDER,
+                detail="residential proxy classification",
+                observed_at=now,
+            )
+        )
     if hosting:
-        evidence.append(Evidence(CLASS_HOSTING, "ip2proxy", "ip2proxy", 0.72, 0.7, "fresh", EVIDENCE_DIRECT_PROVIDER, detail="proxy_type DCH", observed_at=now))
+        evidence.append(
+            Evidence(
+                CLASS_HOSTING,
+                "ip2proxy",
+                "ip2proxy",
+                0.72,
+                0.7,
+                "fresh",
+                EVIDENCE_DIRECT_PROVIDER,
+                detail="proxy_type DCH",
+                observed_at=now,
+            )
+        )
 
     asn_raw = str(data.get("asn") or "").strip()
     asn = asn_raw if asn_raw.upper().startswith("AS") else (f"AS{asn_raw}" if asn_raw.isdigit() else asn_raw)

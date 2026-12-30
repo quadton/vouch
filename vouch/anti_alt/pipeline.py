@@ -3,6 +3,7 @@
 This module is provider-independent: it only uses device fingerprints,
 internal network hashes/observations and account history.
 """
+
 from __future__ import annotations
 
 import datetime as dt
@@ -145,7 +146,9 @@ def _device_links_from_hash_matches(
             if not related or related == int(exclude_discord_id or 0):
                 continue
             status = str(row.get("status") or statuses.get(related, "unknown"))
-            version = str(row.get("fingerprint_version") or ("1" if source == "legacy_exact" else CURRENT_FINGERPRINT_VERSION))
+            version = str(
+                row.get("fingerprint_version") or ("1" if source == "legacy_exact" else CURRENT_FINGERPRINT_VERSION)
+            )
             existing = grouped.get(related)
             confidence = base_conf
             if existing is not None:
@@ -313,6 +316,7 @@ def evaluate_anti_alt(
     prior_blocks: int = 0,
     prior_bans: int = 0,
     extra_conflicts: int = 0,
+    retrieval_failures: list[str] | None = None,
 ) -> AntiAltEvaluation:
     status_map = {int(k): str(v) for k, v in (statuses or {}).items()}
     device_links: list[DeviceLink] = []
@@ -352,7 +356,9 @@ def evaluate_anti_alt(
                     historical=match.historical,
                     conflicts=bool(match.conflicts),
                     observed_at=match.latest_at,
-                    expires_at=(match.latest_at + dt.timedelta(days=config.fingerprint_observation_ttl_days)) if match.latest_at else None,
+                    expires_at=(match.latest_at + dt.timedelta(days=config.fingerprint_observation_ttl_days))
+                    if match.latest_at
+                    else None,
                     fingerprint_version=match.fingerprint_version,
                     observations=match.observations,
                     distinct_days=match.distinct_days,
@@ -381,8 +387,10 @@ def evaluate_anti_alt(
             )
 
     hash_links = _device_links_from_hash_matches(
-        legacy_device_matches or [], versioned_device_matches or [], status_map,
-        exclude_discord_id=int(discord_id), 
+        legacy_device_matches or [],
+        versioned_device_matches or [],
+        status_map,
+        exclude_discord_id=int(discord_id),
     )
     # Merge hash links with weighted links per related account. Hash links
     # remain separate evidence sources; both are capped in the engine.
@@ -401,7 +409,11 @@ def evaluate_anti_alt(
     manipulation = set(parsed.automation_flags) | set(parsed.anomalies)
     privacy = set(parsed.privacy_flags)
     if parsed.issues:
-        manipulation.update(f"issue:{issue}" for issue in parsed.issues if issue.startswith("invalid") or issue.startswith("unsupported") or issue.startswith("payload"))
+        manipulation.update(
+            f"issue:{issue}"
+            for issue in parsed.issues
+            if issue.startswith("invalid") or issue.startswith("unsupported") or issue.startswith("payload")
+        )
 
     network_obs = None
     if current_ip_hash:
@@ -439,6 +451,43 @@ def evaluate_anti_alt(
         expired_evidence_count=history.expired + history.stale + extra_conflicts,
     )
     result = evaluate_correlation(inp, config)
+    failures = sorted({str(item)[:64] for item in (retrieval_failures or []) if item})
+    if failures:
+        # Critical evidence could not be retrieved. Keep whatever evidence was
+        # retrieved, but never let a failed retrieval look like a clean result.
+        from .models import Evidence as AntiAltEvidence
+
+        result.degraded = True
+        result.retrieval_failures = failures
+        result.evidence = (
+            list(result.evidence)
+            + [
+                AntiAltEvidence(
+                    evidence_type="evidence_retrieval_failure",
+                    source="anti_alt_retrieval",
+                    category="uncertainty",
+                    strength="weak",
+                    confidence=0.0,
+                    reliability=0.10,
+                    observed_at=now,
+                    reason="critical anti-alt evidence retrieval failed; the assessment is degraded and must not be treated as clean",
+                    details={"sources": failures[:16]},
+                )
+            ][: config.max_evidence_records]
+        )
+        if result.decision != "STRONG_ALT_EVIDENCE":
+            # Uncertain outcome: manual review is the floor. The verification
+            # pipeline applies the retry/review failure policy, never a block
+            # and never a clean approval.
+            result.decision = "MANUAL_REVIEW"
+            result.reasons = list(result.reasons) + [
+                "evidence retrieval failed; result is degraded and needs manual review or retry"
+            ]
+        result.requires_block = result.decision == "STRONG_ALT_EVIDENCE"
+        result.requires_review = result.decision in ("SUSPICIOUS", "HIGH_RISK", "MANUAL_REVIEW") and (
+            result.has_relation or result.degraded
+        )
+        result.has_relation = bool(result.has_relation or result.degraded)
     return AntiAltEvaluation(
         result=result,
         config=config,

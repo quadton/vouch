@@ -1,18 +1,23 @@
-{% extends "base.html" %}
-{% block title %}Review queue · {{ guild.name or guild.id }}{% endblock %}
-{% block content %}
-<p class="eyebrow">Server dashboard</p>
-<h1>Review queue</h1>
-{% include "dashboard/_nav.html" %}
+{% extends "dashboard/base_dash.html" %}
+{% block title %}Review queue · {{ guild.name or guild.id }} · Vouch{% endblock %}
+{% block crumb %}Review queue{% endblock %}
+{% block dash_content %}
+<div class="page-title-row">
+  <div>
+    <p class="eyebrow">Moderation</p>
+    <h1>Review queue</h1>
+  </div>
+  <span class="badge {{ 'review' if rows else 'ok' }}">{{ rows|length }} waiting</span>
+</div>
 
 {% if saved == 'approved' %}
-  <div class="notice good">Account approved. Hashes are whitelisted as verified. The bot grants the role within seconds.</div>
+  <div class="notice good" role="status">Account approved. Hashes are whitelisted as verified. The bot grants the role within seconds.</div>
 {% elif saved == 'alt' %}
-  <div class="notice good">Alt confirmed. The account is on the banned list, its hashes moved to the banned list, and linked accounts are flagged. The bot bans the account and removes the role from flagged accounts.</div>
+  <div class="notice good" role="status">Alt confirmed. The account is on the banned list, its hashes moved to the banned list, and linked accounts are flagged. The bot bans the account and removes the role from flagged accounts.</div>
 {% endif %}
 
 {% if not rows %}
-  <div class="card"><p class="muted">The review queue is empty. New held accounts appear here.</p></div>
+  <div class="card"><div class="empty-state">The review queue is empty. New held accounts appear here with their reason and score.</div></div>
 {% endif %}
 
 {% for item in rows %}
@@ -27,7 +32,9 @@
       </div>
     </form>
     <hr>
-    <form method="post" action="/dashboard/guild/{{ guild.id }}/queue/{{ item.id }}/confirm-alt" class="stack">
+    <form method="post" action="/dashboard/guild/{{ guild.id }}/queue/{{ item.id }}/confirm-alt" class="stack"
+          data-confirm="Confirm this alt account? The member will be banned, its hashes move to the banned list, and linked accounts will be flagged. This cannot be undone from the dashboard."
+          data-confirm-label="Confirm alt and ban">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <label for="note-alt-{{ item.id }}">Reason for confirming an alt (optional)</label>
       <input id="note-alt-{{ item.id }}" name="note" maxlength="500" placeholder="e.g. Same device as banned account 123…">

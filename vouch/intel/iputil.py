@@ -1,4 +1,5 @@
 """IP address and network helpers shared by the intelligence subsystem."""
+
 from __future__ import annotations
 
 import ipaddress
@@ -40,14 +41,7 @@ def is_public_ip(raw_ip: str) -> bool:
         ip = parse_ip(raw_ip)
     except ValueError:
         return False
-    if (
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-    ):
+    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
         return False
     # Python marks documentation and other special ranges private/global in
     # different versions. is_global is the final guard.
@@ -105,16 +99,12 @@ DEFAULT_SUBNET_RULES: dict[str, dict[str, int | None]] = {
 
 # Network categories whose shared addresses must not create alt-account
 # matches on their own.
-SHARED_ADDRESS_CATEGORIES = frozenset(
-    {"mobile_carrier", "public_wifi", "education_network", "corporate_network"}
-)
+SHARED_ADDRESS_CATEGORIES = frozenset({"mobile_carrier", "public_wifi", "education_network", "corporate_network"})
 
 
 def load_subnet_rules(raw: str | dict[str, Any] | None = None) -> dict[str, dict[str, int | None]]:
     """Merge optional operator JSON overrides with the documented defaults."""
-    rules: dict[str, dict[str, int | None]] = {
-        key: dict(value) for key, value in DEFAULT_SUBNET_RULES.items()
-    }
+    rules: dict[str, dict[str, int | None]] = {key: dict(value) for key, value in DEFAULT_SUBNET_RULES.items()}
     if not raw:
         return rules
     parsed: Any = raw

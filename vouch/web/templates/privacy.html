@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Privacy policy draft · CTA Verification{% endblock %}
+{% block title %}Privacy policy draft · Vouch{% endblock %}
 {% block content %}
 <p class="eyebrow">For server owners</p>
 <h1>Privacy policy draft</h1>
@@ -7,7 +7,7 @@
 
 <section class="card">
   <h2>Privacy notice for {{ guild_name if guild_name is defined else '[Server name]' }}</h2>
-  <p>This server uses CTA Verification to check new members for alt accounts and unsupported network connections. This notice explains what data CTA Verification handles.</p>
+  <p>This server uses Vouch to check new members for alt accounts and unsupported network connections. This notice explains what data Vouch handles.</p>
 
   <h3>What we collect when you verify</h3>
   <ul class="plain-list">
@@ -18,7 +18,7 @@
   </ul>
 
   <h3>What we do not collect</h3>
-  <p>We never store your raw network address, your email address or your raw browser fingerprint. We use no analytics or advertising tools. The verify page loads no third-party scripts.</p>
+  <p>We never store your raw network address, your email address or your raw browser fingerprint. We use no analytics or advertising tools. The verify page loads no third-party scripts, except Cloudflare Turnstile when the server enables it for abuse protection. Cloudflare also processes connection addresses as a proxy and security provider.</p>
 
   <h3>Why we collect it</h3>
   <p>To confirm you are a real member, to keep out ban evaders and alt accounts, and to let moderators review held accounts. Legal basis: [legitimate interest in protecting the server / your consent].</p>
@@ -27,9 +27,9 @@
   <p>Hashes are deleted after {{ hash_retention_days if hash_retention_days is defined else 90 }} days. Review cards and connection categories are deleted after {{ review_retention_days if review_retention_days is defined else 30 }} days. Audit log card snapshots are removed after 90 days; audit decision rows stay. Banned hashes are kept for the same hash retention period.</p>
 
   <h3>Who can see it</h3>
-  <p>Moderators of this server see private profile cards. Members only see their own card. Cards never show raw network addresses, raw fingerprints or provider credentials. Moderators never see your city, country, network name or organization. CTA Verification sends the network address to a connection lookup provider for coarse location and connection category, and optionally to a premium lookup provider for stronger VPN and proxy detection. The data is stored in [database region].</p>
+  <p>Moderators of this server see private profile cards. Members only see their own card. Cards never show raw network addresses, raw fingerprints or provider credentials. Moderators never see your city, country, network name or organization. Vouch sends the network address to a connection lookup provider for coarse location and connection category, and optionally to a premium lookup provider for stronger VPN and proxy detection. The data is stored in [database region].</p>
 
   <h3>Your rights</h3>
-  <p>You can appeal a hold or a block at [your CTA Verification URL]/appeal. Confirmed VPN, proxy and Tor rejections end verification immediately and cannot be appealed. You can ask moderators to delete your stored hashes. Contact: [moderator contact].</p>
+  <p>You can appeal a hold or a block at [your Vouch URL]/appeal. Confirmed VPN, proxy and Tor rejections end verification immediately and cannot be appealed. You can ask moderators to delete your stored hashes. Contact: [moderator contact].</p>
 </section>
 {% endblock %}

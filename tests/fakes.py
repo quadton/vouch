@@ -1,4 +1,5 @@
 """In-memory doubles for the repository, IP intel and Discord OAuth."""
+
 from __future__ import annotations
 
 import copy
@@ -59,10 +60,50 @@ class FakeRepo:
         self.account_relationships: list[dict[str, Any]] = []
         self.verification_evidence: list[dict[str, Any]] = []
         self.fail_next_anti_alt_record = False
+        self.fail_anti_alt_sources: set[str] = set()
+        self.monitoring_incidents: list[dict[str, Any]] = []
+        self.bot_heartbeat: dict[str, Any] | None = None
         self._appeal_seq = 0
 
+    def _maybe_fail_source(self, source: str) -> None:
+        if source in self.fail_anti_alt_sources:
+            raise RuntimeError(f"simulated {source} retrieval failure")
+
+    async def ping(self) -> bool:
+        return True
+
+    async def add_monitoring_incident(self, kind: str, severity: str, summary: str, value: float = 0.0) -> None:
+        self.monitoring_incidents.append(
+            {
+                "id": len(self.monitoring_incidents) + 1,
+                "kind": kind,
+                "severity": severity,
+                "summary": summary,
+                "value": float(value),
+                "created_at": _now(),
+            }
+        )
+
+    async def list_monitoring_incidents(self, limit: int = 50) -> list[dict[str, Any]]:
+        return copy.deepcopy(self.monitoring_incidents[-limit:][::-1])
+
+    async def record_bot_heartbeat(
+        self, instance_id: str, guild_count: int = 0, latency_ms: float | None = None
+    ) -> None:
+        self.bot_heartbeat = {
+            "instance_id": instance_id,
+            "guild_count": int(guild_count),
+            "latency_ms": latency_ms,
+            "last_seen_at": _now(),
+        }
+
+    async def get_bot_heartbeat(self) -> dict[str, Any] | None:
+        return copy.deepcopy(self.bot_heartbeat)
+
     # ---- guilds
-    async def ensure_guild(self, guild_id: int, name: str = "", defaults: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def ensure_guild(
+        self, guild_id: int, name: str = "", defaults: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         defaults = defaults or {}
         if guild_id not in self.guilds:
             self.guilds[guild_id] = {
@@ -79,6 +120,7 @@ class FakeRepo:
                 "log_categories": {"verification": True, "security": True, "admin": True},
                 "log_retention_days": 30,
                 "min_account_age_days": 0,
+                "alt_policy": "standard",
                 "security_settings": {},
                 "created_at": _now(),
                 "updated_at": _now(),
@@ -105,7 +147,15 @@ class FakeRepo:
         return copy.deepcopy(g)
 
     # ---- tokens
-    async def create_token(self, token_hash: str, guild_id: int, discord_id: int, invite_code: str | None, join_method: str, expires_at: dt.datetime) -> None:
+    async def create_token(
+        self,
+        token_hash: str,
+        guild_id: int,
+        discord_id: int,
+        invite_code: str | None,
+        join_method: str,
+        expires_at: dt.datetime,
+    ) -> None:
         self.tokens[token_hash] = {
             "token_hash": token_hash,
             "guild_id": guild_id,
@@ -135,7 +185,11 @@ class FakeRepo:
                 t["used_at"] = now
 
     async def count_tokens_for_user(self, guild_id: int, discord_id: int, since: dt.datetime) -> int:
-        return sum(1 for t in self.tokens.values() if t["guild_id"] == guild_id and t["discord_id"] == discord_id and t["created_at"] >= since)
+        return sum(
+            1
+            for t in self.tokens.values()
+            if t["guild_id"] == guild_id and t["discord_id"] == discord_id and t["created_at"] >= since
+        )
 
     async def create_oauth_state(self, state_hash: str, expires_at: dt.datetime) -> None:
         existing = self.oauth_states.get(state_hash)
@@ -177,7 +231,11 @@ class FakeRepo:
             return None
         token_row["used_at"] = now
         for v in self.verifications.values():
-            if v["guild_id"] == guild_id and v["discord_id"] == discord_id and v["status"] in ("pending", "verifying", "retry"):
+            if (
+                v["guild_id"] == guild_id
+                and v["discord_id"] == discord_id
+                and v["status"] in ("pending", "verifying", "retry")
+            ):
                 v["status"] = "expired"
                 v["updated_at"] = now
         return await self.create_verification(
@@ -204,7 +262,17 @@ class FakeRepo:
         return int(v["attempts"])
 
     # ---- verifications
-    async def create_verification(self, guild_id: int, discord_id: int, username: str, display_name: str, invite_code: str | None, join_method: str, token_hash: str | None, review_retention_days: int) -> dict[str, Any]:
+    async def create_verification(
+        self,
+        guild_id: int,
+        discord_id: int,
+        username: str,
+        display_name: str,
+        invite_code: str | None,
+        join_method: str,
+        token_hash: str | None,
+        review_retention_days: int,
+    ) -> dict[str, Any]:
         vid = str(uuid.uuid4())
         now = _now()
         row = {
@@ -267,6 +335,7 @@ class FakeRepo:
         return [copy.deepcopy(r) for r in rows[:limit]]
 
     async def list_verifications_by_discord(self, discord_id: int, limit: int = 20) -> list[dict[str, Any]]:
+        self._maybe_fail_source("account_history")
         rows = [v for v in self.verifications.values() if v["discord_id"] == discord_id]
         rows.sort(key=lambda r: r["created_at"], reverse=True)
         return [copy.deepcopy(r) for r in rows[:limit]]
@@ -280,17 +349,25 @@ class FakeRepo:
 
     # ---- hashes
     async def find_hash_matches(self, guild_id: int, kind: str, hash_value: str) -> list[dict[str, Any]]:
+        if "hash_matches" in self.fail_anti_alt_sources:
+            raise RuntimeError("simulated hash match retrieval failure")
         now = _now()
         return [
             copy.deepcopy(h)
             for h in self.hashes
-            if h["guild_id"] == guild_id
-            and h["kind"] == kind
-            and h["hash"] == hash_value
-            and h["expires_at"] > now
+            if h["guild_id"] == guild_id and h["kind"] == kind and h["hash"] == hash_value and h["expires_at"] > now
         ]
 
-    async def upsert_hashes(self, guild_id: int, discord_id: int, discord_name: str, verification_id: Any, hashes: dict[str, Any], status: str, expires_at: dt.datetime) -> None:
+    async def upsert_hashes(
+        self,
+        guild_id: int,
+        discord_id: int,
+        discord_name: str,
+        verification_id: Any,
+        hashes: dict[str, Any],
+        status: str,
+        expires_at: dt.datetime,
+    ) -> None:
         for kind, raw_value in hashes.items():
             values = raw_value if isinstance(raw_value, (list, tuple, set)) else [raw_value]
             for value in values:
@@ -300,7 +377,10 @@ class FakeRepo:
                     (
                         h
                         for h in self.hashes
-                        if h["guild_id"] == guild_id and h["discord_id"] == discord_id and h["kind"] == kind and h["hash"] == value
+                        if h["guild_id"] == guild_id
+                        and h["discord_id"] == discord_id
+                        and h["kind"] == kind
+                        and h["hash"] == value
                     ),
                     None,
                 )
@@ -325,7 +405,9 @@ class FakeRepo:
                         }
                     )
 
-    async def set_discord_hashes_status(self, guild_id: int, discord_id: int, status: str, expires_at: dt.datetime | None = None) -> None:
+    async def set_discord_hashes_status(
+        self, guild_id: int, discord_id: int, status: str, expires_at: dt.datetime | None = None
+    ) -> None:
         for h in self.hashes:
             if h["guild_id"] == guild_id and h["discord_id"] == discord_id:
                 h["status"] = status
@@ -343,6 +425,7 @@ class FakeRepo:
         now: dt.datetime,
         limit: int = 250,
     ) -> list[dict[str, Any]]:
+        self._maybe_fail_source("fingerprint_candidates")
         wanted = set(signal_digests.values())
         device_set = set(device_hashes or [])
         browser_set = set(browser_hashes or [])
@@ -353,15 +436,8 @@ class FakeRepo:
             if obs["expires_at"] <= now:
                 continue
             signals = obs.get("signals") or {}
-            digests = {
-                (v.get("digest") if isinstance(v, dict) else str(v))
-                for v in signals.values()
-            }
-            if (
-                obs.get("device_hash") in device_set
-                or obs.get("browser_hash") in browser_set
-                or bool(digests & wanted)
-            ):
+            digests = {(v.get("digest") if isinstance(v, dict) else str(v)) for v in signals.values()}
+            if obs.get("device_hash") in device_set or obs.get("browser_hash") in browser_set or bool(digests & wanted):
                 rows.append(copy.deepcopy(obs))
             if len(rows) >= limit:
                 break
@@ -376,6 +452,7 @@ class FakeRepo:
         now: dt.datetime,
         limit: int = 200,
     ) -> list[dict[str, Any]]:
+        self._maybe_fail_source("network_history")
         rows = [
             copy.deepcopy(o)
             for o in self.network_observations
@@ -388,6 +465,7 @@ class FakeRepo:
         return rows[:limit]
 
     async def get_account_statuses(self, guild_id: int, discord_ids) -> dict[int, str]:
+        self._maybe_fail_source("account_statuses")
         ids = {int(i) for i in discord_ids if int(i) > 0}
         if not ids:
             return {}
@@ -430,6 +508,7 @@ class FakeRepo:
         include_expired: bool = False,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
+        self._maybe_fail_source("relationships")
         now = now or _now()
         rows = [
             copy.deepcopy(r)
@@ -504,7 +583,8 @@ class FakeRepo:
                     obs.device_hash,
                 )
                 exists = vid is not None and any(
-                    (o["guild_id"], o["discord_id"], o.get("verification_id"), o["algorithm_version"], o["device_hash"]) == key
+                    (o["guild_id"], o["discord_id"], o.get("verification_id"), o["algorithm_version"], o["device_hash"])
+                    == key
                     for o in self.fingerprint_observations
                 )
                 if not exists:
@@ -580,12 +660,18 @@ class FakeRepo:
                 if existing:
                     if existing.get("last_verification_id") != last_vid:
                         existing["occurrences"] = int(existing.get("occurrences", 1)) + 1
-                    existing["confidence"] = max(float(existing.get("confidence", 0.0)), float(row.get("confidence") or 0.0))
-                    existing["reliability"] = max(float(existing.get("reliability", 0.0)), float(row.get("reliability") or 0.0))
+                    existing["confidence"] = max(
+                        float(existing.get("confidence", 0.0)), float(row.get("confidence") or 0.0)
+                    )
+                    existing["reliability"] = max(
+                        float(existing.get("reliability", 0.0)), float(row.get("reliability") or 0.0)
+                    )
                     existing["strength"] = row.get("strength") or existing.get("strength")
                     existing["reason"] = row.get("reason") or existing.get("reason")
                     existing["category"] = row.get("category") or existing.get("category")
-                    existing["fingerprint_version"] = row.get("fingerprint_version") or existing.get("fingerprint_version", "")
+                    existing["fingerprint_version"] = row.get("fingerprint_version") or existing.get(
+                        "fingerprint_version", ""
+                    )
                     existing["evidence"] = copy.deepcopy(row.get("evidence") or {})
                     existing["last_verification_id"] = last_vid
                     existing["first_seen_at"] = min(existing["first_seen_at"], row.get("first_seen_at") or now)
@@ -639,6 +725,7 @@ class FakeRepo:
             raise
 
     async def recent_ip_accounts(self, guild_id: int, ip_hash: str, since: dt.datetime) -> int:
+        self._maybe_fail_source("recent_ip_accounts")
         return len(
             {
                 h["discord_id"]
@@ -652,6 +739,7 @@ class FakeRepo:
         )
 
     async def recent_join_count(self, guild_id: int, invite_code: str, since: dt.datetime) -> int:
+        self._maybe_fail_source("invite_activity")
         return len(
             {
                 t["discord_id"]
@@ -662,6 +750,7 @@ class FakeRepo:
 
     # ---- banned
     async def banned_names(self, guild_id: int, exclude_discord_id: int | None = None) -> list[str]:
+        self._maybe_fail_source("banned_names")
         names: list[str] = []
         for b in self.banned:
             if b["guild_id"] == guild_id and b["discord_id"] != (exclude_discord_id or 0):
@@ -671,7 +760,9 @@ class FakeRepo:
                     names.append(b["display_name"])
         return names
 
-    async def add_banned_account(self, guild_id: int, discord_id: int, username: str, display_name: str, reason: str, banned_by: int | None) -> None:
+    async def add_banned_account(
+        self, guild_id: int, discord_id: int, username: str, display_name: str, reason: str, banned_by: int | None
+    ) -> None:
         for b in self.banned:
             if b["guild_id"] == guild_id and b["discord_id"] == discord_id:
                 b.update({"username": username, "display_name": display_name, "reason": reason, "banned_by": banned_by})
@@ -689,27 +780,39 @@ class FakeRepo:
         )
 
     async def list_banned(self, guild_id: int, limit: int = 200) -> list[dict[str, Any]]:
+        self._maybe_fail_source("banned_accounts")
         return [copy.deepcopy(b) for b in self.banned if b["guild_id"] == guild_id][:limit]
 
     async def remove_banned(self, guild_id: int, discord_id: int) -> None:
         self.banned = [b for b in self.banned if not (b["guild_id"] == guild_id and b["discord_id"] == discord_id)]
         self.hashes = [
-            h for h in self.hashes if not (h["guild_id"] == guild_id and h["discord_id"] == discord_id and h["status"] == HASH_STATUS_BANNED)
+            h
+            for h in self.hashes
+            if not (h["guild_id"] == guild_id and h["discord_id"] == discord_id and h["status"] == HASH_STATUS_BANNED)
         ]
 
     # ---- mod decisions
-    async def approve_verification(self, verification_id: Any, actor_id: int | None, actor_name: str, note: str = "", expires_at: dt.datetime | None = None) -> dict[str, Any] | None:
+    async def approve_verification(
+        self,
+        verification_id: Any,
+        actor_id: int | None,
+        actor_name: str,
+        note: str = "",
+        expires_at: dt.datetime | None = None,
+    ) -> dict[str, Any] | None:
         v = self.verifications.get(str(verification_id))
         if not v:
             return None
         if v.get("status") != STATUS_REVIEW or v.get("rejection_code") == "prohibited_connection":
             return None
+        score_clean = max(0, min(100, 100 - int(v.get("points") or 0)))
         v.update(
             {
                 "status": STATUS_APPROVED,
                 "verdict": "pass",
                 "rejection_code": "",
                 "enforced": False,
+                "clean_pct": score_clean,
                 "decided_at": _now(),
                 "decided_by": actor_id,
                 "decision_note": note or "approved by moderator",
@@ -717,10 +820,16 @@ class FakeRepo:
             }
         )
         if isinstance(v.get("card"), dict):
-            v["card"].update({
-                "verdict": "pass", "review_reason": "",
-                "rejection_code": "", "enforced": False,
-            })
+            v["card"].update(
+                {
+                    "verdict": "pass",
+                    "review_reason": "",
+                    "rejection_code": "",
+                    "enforced": False,
+                    "clean_pct": score_clean,
+                    "security_status": "verified",
+                }
+            )
         expiry = expires_at or (_now() + dt.timedelta(days=90))
         for h in self.hashes:
             if h["guild_id"] == v["guild_id"] and h["discord_id"] == v["discord_id"]:
@@ -741,7 +850,9 @@ class FakeRepo:
         )
         return copy.deepcopy(v)
 
-    async def confirm_alt(self, verification_id: Any, actor_id: int | None, actor_name: str, note: str = "") -> dict[str, Any] | None:
+    async def confirm_alt(
+        self, verification_id: Any, actor_id: int | None, actor_name: str, note: str = ""
+    ) -> dict[str, Any] | None:
         v = self.verifications.get(str(verification_id))
         if not v:
             return None
@@ -749,25 +860,50 @@ class FakeRepo:
             {
                 "status": STATUS_BANNED,
                 "verdict": "block",
+                "clean_pct": 0,
                 "decided_at": _now(),
                 "decided_by": actor_id,
                 "decision_note": note or "confirmed alt by moderator",
                 "review_reason": "",
             }
         )
-        await self.add_banned_account(v["guild_id"], v["discord_id"], v["username"], v["display_name"], note or "confirmed alt by moderator", actor_id)
+        if isinstance(v.get("card"), dict):
+            v["card"].update(
+                {
+                    "verdict": "block",
+                    "review_reason": "",
+                    "clean_pct": 0,
+                    "rejection_code": "blocked",
+                    "enforced": True,
+                    "security_status": "blocked",
+                }
+            )
+        await self.add_banned_account(
+            v["guild_id"],
+            v["discord_id"],
+            v["username"],
+            v["display_name"],
+            note or "confirmed alt by moderator",
+            actor_id,
+        )
         expiry = _now() + dt.timedelta(days=90)
         for h in self.hashes:
             if h["guild_id"] == v["guild_id"] and h["discord_id"] == v["discord_id"]:
                 h["status"] = HASH_STATUS_BANNED
                 h["expires_at"] = max(h["expires_at"], expiry)
         current = {"ip": v.get("ip_hash"), "subnet": v.get("subnet_hash"), "fingerprint": v.get("fingerprint_hash")}
-        await self.upsert_hashes(v["guild_id"], v["discord_id"], v["username"], verification_id, {k: x for k, x in current.items() if x}, HASH_STATUS_BANNED, expiry)
+        await self.upsert_hashes(
+            v["guild_id"],
+            v["discord_id"],
+            v["username"],
+            verification_id,
+            {k: x for k, x in current.items() if x},
+            HASH_STATUS_BANNED,
+            expiry,
+        )
         # linked accounts share any stored hash with the confirmed alt
         target_hashes = {
-            h["hash"]
-            for h in self.hashes
-            if h["guild_id"] == v["guild_id"] and h["discord_id"] == v["discord_id"]
+            h["hash"] for h in self.hashes if h["guild_id"] == v["guild_id"] and h["discord_id"] == v["discord_id"]
         }
         linked_ids: set[int] = set()
         for h in list(self.hashes):
@@ -775,7 +911,10 @@ class FakeRepo:
                 linked_ids.add(h["discord_id"])
         flagged: list[int] = []
         for other in sorted(linked_ids):
-            if not any(f["guild_id"] == v["guild_id"] and f["discord_id"] == other and f["cleared_at"] is None for f in self.flags):
+            if not any(
+                f["guild_id"] == v["guild_id"] and f["discord_id"] == other and f["cleared_at"] is None
+                for f in self.flags
+            ):
                 self.flags.append(
                     {
                         "id": len(self.flags) + 1,
@@ -800,7 +939,12 @@ class FakeRepo:
                 "action": "verification.alt_confirmed",
                 "target_type": "discord_user",
                 "target_id": str(v["discord_id"]),
-                "details": {"verification_id": str(verification_id), "note": note, "flagged_linked_accounts": flagged, "card": copy.deepcopy(v["card"])},
+                "details": {
+                    "verification_id": str(verification_id),
+                    "note": note,
+                    "flagged_linked_accounts": flagged,
+                    "card": copy.deepcopy(v["card"]),
+                },
                 "created_at": _now(),
             }
         )
@@ -836,8 +980,13 @@ class FakeRepo:
                 )
 
     # ---- appeals
-    async def create_appeal(self, guild_id: int, discord_id: int, username: str, verification_id: Any | None, message: str) -> dict[str, Any] | None:
-        if any(a["guild_id"] == guild_id and a["discord_id"] == discord_id and a["status"] == "open" for a in self.appeals.values()):
+    async def create_appeal(
+        self, guild_id: int, discord_id: int, username: str, verification_id: Any | None, message: str
+    ) -> dict[str, Any] | None:
+        if any(
+            a["guild_id"] == guild_id and a["discord_id"] == discord_id and a["status"] == "open"
+            for a in self.appeals.values()
+        ):
             return None
         self._appeal_seq += 1
         aid = str(uuid.uuid4())
@@ -858,7 +1007,11 @@ class FakeRepo:
         return copy.deepcopy(row)
 
     async def list_appeals(self, guild_id: int, status: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
-        rows = [copy.deepcopy(a) for a in self.appeals.values() if a["guild_id"] == guild_id and (not status or a["status"] == status)]
+        rows = [
+            copy.deepcopy(a)
+            for a in self.appeals.values()
+            if a["guild_id"] == guild_id and (not status or a["status"] == status)
+        ]
         rows.sort(key=lambda r: r["created_at"], reverse=True)
         return rows[:limit]
 
@@ -872,7 +1025,9 @@ class FakeRepo:
                 return copy.deepcopy(a)
         return None
 
-    async def resolve_appeal(self, appeal_id: Any, approve: bool, actor_id: int | None, actor_name: str, note: str = "") -> dict[str, Any] | None:
+    async def resolve_appeal(
+        self, appeal_id: Any, approve: bool, actor_id: int | None, actor_name: str, note: str = ""
+    ) -> dict[str, Any] | None:
         a = self.appeals.get(str(appeal_id))
         if not a or a["status"] != "open":
             return None
@@ -890,22 +1045,27 @@ class FakeRepo:
         a["resolution_note"] = note
         if approve:
             await self.set_discord_hashes_status(a["guild_id"], a["discord_id"], HASH_STATUS_VERIFIED)
-            self.banned = [b for b in self.banned if not (b["guild_id"] == a["guild_id"] and b["discord_id"] == a["discord_id"])]
+            self.banned = [
+                b for b in self.banned if not (b["guild_id"] == a["guild_id"] and b["discord_id"] == a["discord_id"])
+            ]
             for f in self.flags:
                 if f["guild_id"] == a["guild_id"] and f["discord_id"] == a["discord_id"] and f["cleared_at"] is None:
                     f["cleared_at"] = _now()
             candidates = [
-                v for v in self.verifications.values()
+                v
+                for v in self.verifications.values()
                 if v["guild_id"] == a["guild_id"] and v["discord_id"] == a["discord_id"]
             ]
             target = max(candidates, key=lambda v: v["created_at"]) if candidates else None
             if target is not None:
+                score_clean = max(0, min(100, 100 - int(target.get("points") or 0)))
                 target.update(
                     {
                         "status": STATUS_APPROVED,
                         "verdict": "pass",
                         "rejection_code": "",
                         "enforced": False,
+                        "clean_pct": score_clean,
                         "decided_at": _now(),
                         "decided_by": actor_id,
                         "decision_note": note or "appeal approved",
@@ -913,10 +1073,16 @@ class FakeRepo:
                     }
                 )
                 if isinstance(target.get("card"), dict):
-                    target["card"].update({
-                        "verdict": "pass", "review_reason": "",
-                        "rejection_code": "", "enforced": False,
-                    })
+                    target["card"].update(
+                        {
+                            "verdict": "pass",
+                            "review_reason": "",
+                            "rejection_code": "",
+                            "enforced": False,
+                            "clean_pct": score_clean,
+                            "security_status": "verified",
+                        }
+                    )
                 for v in self.verifications.values():
                     if (
                         v is not target
@@ -941,7 +1107,16 @@ class FakeRepo:
         return copy.deepcopy(a)
 
     # ---- audit
-    async def add_audit(self, guild_id: int | None, actor_id: int | None, actor_name: str, action: str, target_type: str = "", target_id: str = "", details: dict[str, Any] | None = None) -> None:
+    async def add_audit(
+        self,
+        guild_id: int | None,
+        actor_id: int | None,
+        actor_name: str,
+        action: str,
+        target_type: str = "",
+        target_id: str = "",
+        details: dict[str, Any] | None = None,
+    ) -> None:
         self.audit.append(
             {
                 "id": len(self.audit) + 1,
@@ -967,7 +1142,14 @@ class FakeRepo:
         for v in self.verifications.values():
             g = self.guilds.get(v["guild_id"])
             if v["status"] == STATUS_APPROVED and v["role_applied_at"] is None and g and g.get("verified_role_id"):
-                out.append({"id": v["id"], "guild_id": v["guild_id"], "discord_id": v["discord_id"], "verified_role_id": g["verified_role_id"]})
+                out.append(
+                    {
+                        "id": v["id"],
+                        "guild_id": v["guild_id"],
+                        "discord_id": v["discord_id"],
+                        "verified_role_id": g["verified_role_id"],
+                    }
+                )
         return out[:limit]
 
     async def mark_role_applied(self, verification_id: Any) -> None:
@@ -979,12 +1161,14 @@ class FakeRepo:
         out = []
         for v in self.verifications.values():
             if v["status"] == STATUS_BANNED and v.get("ban_applied_at") is None:
-                out.append({
-                    "id": v["id"],
-                    "guild_id": v["guild_id"],
-                    "discord_id": v["discord_id"],
-                    "decision_note": v.get("decision_note") or "",
-                })
+                out.append(
+                    {
+                        "id": v["id"],
+                        "guild_id": v["guild_id"],
+                        "discord_id": v["discord_id"],
+                        "decision_note": v.get("decision_note") or "",
+                    }
+                )
         return out[:limit]
 
     async def mark_ban_applied(self, verification_id: Any) -> None:
@@ -1030,7 +1214,15 @@ class FakeRepo:
         if v:
             v["log_posted_at"] = _now()
 
-    async def add_exemption(self, guild_id: int, discord_id: int, username: str, reason: str, created_by: int | None, expires_at: dt.datetime | None = None) -> dict[str, Any]:
+    async def add_exemption(
+        self,
+        guild_id: int,
+        discord_id: int,
+        username: str,
+        reason: str,
+        created_by: int | None,
+        expires_at: dt.datetime | None = None,
+    ) -> dict[str, Any]:
         row = {
             "guild_id": guild_id,
             "discord_id": discord_id,
@@ -1056,7 +1248,14 @@ class FakeRepo:
             return False
         return e["expires_at"] is None or e["expires_at"] > _now()
 
-    async def enqueue_log_event(self, guild_id: int, category: str, event_type: str, dedupe_key: str | None = None, payload: dict[str, Any] | None = None) -> int | None:
+    async def enqueue_log_event(
+        self,
+        guild_id: int,
+        category: str,
+        event_type: str,
+        dedupe_key: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> int | None:
         if dedupe_key and any(e["guild_id"] == guild_id and e.get("dedupe_key") == dedupe_key for e in self.log_events):
             return None
         row = {
@@ -1102,8 +1301,14 @@ class FakeRepo:
                 e["attempts"] += 1
                 e["last_error"] = error[:300]
 
-    async def list_log_events(self, guild_id: int, category: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
-        rows = [copy.deepcopy(e) for e in self.log_events if e["guild_id"] == guild_id and (not category or e["category"] == category)]
+    async def list_log_events(
+        self, guild_id: int, category: str | None = None, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        rows = [
+            copy.deepcopy(e)
+            for e in self.log_events
+            if e["guild_id"] == guild_id and (not category or e["category"] == category)
+        ]
         rows.sort(key=lambda r: r["id"], reverse=True)
         return rows[:limit]
 
@@ -1121,9 +1326,7 @@ class FakeRepo:
         fp_before = len(self.fingerprint_observations)
         self.fingerprint_observations = [o for o in self.fingerprint_observations if o["expires_at"] > now]
         valid_ids = {o["id"] for o in self.fingerprint_observations}
-        self.fingerprint_signal_index = [
-            i for i in self.fingerprint_signal_index if i["observation_id"] in valid_ids
-        ]
+        self.fingerprint_signal_index = [i for i in self.fingerprint_signal_index if i["observation_id"] in valid_ids]
         net_before = len(self.network_observations)
         self.network_observations = [o for o in self.network_observations if o["expires_at"] > now]
         rel_before = len(self.account_relationships)
@@ -1174,7 +1377,14 @@ class FakeOAuth:
         self.last_code_challenge: str | None = None
         self.last_code_verifier: str | None = None
 
-    def authorize_url(self, state: str, scopes: str = "identify", *, code_challenge: str | None = None, code_challenge_method: str = "S256") -> str:
+    def authorize_url(
+        self,
+        state: str,
+        scopes: str = "identify",
+        *,
+        code_challenge: str | None = None,
+        code_challenge_method: str = "S256",
+    ) -> str:
         self.last_code_challenge = code_challenge
         base = f"https://discord.com/oauth2/authorize?client_id=test&state={state}&scope={scopes.replace(' ', '%20')}"
         if code_challenge:

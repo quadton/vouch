@@ -1,14 +1,19 @@
-{% extends "base.html" %}
-{% block title %}Flagged accounts · {{ guild.name or guild.id }}{% endblock %}
-{% block content %}
-<p class="eyebrow">Server dashboard</p>
-<h1>Flagged linked accounts</h1>
-{% include "dashboard/_nav.html" %}
+{% extends "dashboard/base_dash.html" %}
+{% block title %}Flagged accounts · {{ guild.name or guild.id }} · Vouch{% endblock %}
+{% block crumb %}Flagged accounts{% endblock %}
+{% block dash_content %}
+<div class="page-title-row">
+  <div>
+    <p class="eyebrow">Moderation</p>
+    <h1>Flagged linked accounts</h1>
+  </div>
+  <span class="badge {{ 'review' if flags else 'ok' }}">{{ flags|length }} active</span>
+</div>
 
-{% if saved %}<div class="notice good">Flag cleared.</div>{% endif %}
+{% if saved %}<div class="notice good" role="status">Flag cleared.</div>{% endif %}
 
 <div class="notice warn">
-  When a moderator confirms an alt, CTA Verification flags other members who share a network range or device hash with that alt. The bot removes the verified role from flagged members until a moderator clears them. Clear a flag only after you check the member.
+  <strong>How flags work.</strong> When a moderator confirms an alt, Vouch flags other members who share a network range or device hash with that alt. The bot removes the verified role from flagged members until a moderator clears them. Clear a flag only after you check the member.
 </div>
 
 <section class="card">
@@ -25,7 +30,8 @@
               <td class="small muted">{{ f.created_at|dt }}</td>
               <td class="small muted">{{ f.role_removed_at|dt if f.role_removed_at else 'pending' }}</td>
               <td>
-                <form method="post" action="/dashboard/guild/{{ guild.id }}/flags/{{ f.id }}/clear" class="inline-form">
+                <form method="post" action="/dashboard/guild/{{ guild.id }}/flags/{{ f.id }}/clear" class="inline-form"
+                      data-confirm="Clear this flag? Only clear it after you checked the member." data-confirm-label="Clear flag">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <button class="button small secondary" type="submit">Clear flag</button>
                 </form>
@@ -36,7 +42,7 @@
       </table>
     </div>
   {% else %}
-    <p class="muted">No active flags.</p>
+    <div class="empty-state">No active flags. Flagged linked accounts appear here after an alt is confirmed.</div>
   {% endif %}
 </section>
 {% endblock %}

@@ -4,6 +4,7 @@ Uses fixed Discord endpoints only. Access tokens stay in server memory for the
 duration of the callback and are never put in URLs, logs or browser-visible
 application data.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -104,9 +105,7 @@ class DiscordOAuth:
         if code_verifier:
             data["code_verifier"] = code_verifier
         try:
-            resp = await self._http().post(
-                TOKEN_URL, data=data, headers={"Accept": "application/json"}
-            )
+            resp = await self._http().post(TOKEN_URL, data=data, headers={"Accept": "application/json"})
         except httpx.HTTPError as exc:
             raise DiscordOAuthError("token request failed") from exc
         if resp.status_code != 200:

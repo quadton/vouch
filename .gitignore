@@ -9,3 +9,5 @@ htmlcov/
 *.log
 out/
 .DS_Store
+cloudflare-backup*.json
+

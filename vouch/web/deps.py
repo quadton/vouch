@@ -1,4 +1,5 @@
 """Shared web helpers: trusted client IP, cookies, sessions, CSRF, templates."""
+
 from __future__ import annotations
 
 import datetime as dt
@@ -78,7 +79,7 @@ def _parse_hop_value(raw: str) -> str:
         if end == -1:
             raise ValueError("malformed IPv6 forwarding entry")
         host = value[1:end]
-        rest = value[end + 1:]
+        rest = value[end + 1 :]
         if rest and not (rest.startswith(":") and rest[1:].isdigit()):
             raise ValueError("malformed port in forwarding entry")
         canonical = _canonical_ip(host)
@@ -135,8 +136,32 @@ def _parse_xff_header(value: str) -> list[str]:
     return entries
 
 
+def _parse_cf_ip(raw: str) -> str:
+    """Parse a single CF-Connecting-IP value; reject ports, lists and junk."""
+    if not isinstance(raw, str):
+        raise ValueError("malformed Cloudflare client IP header")
+    value = raw.strip()
+    if (
+        not value
+        or len(value) > 64
+        or any(ch in value for ch in ' ,"[]')
+        or not all(33 <= ord(ch) <= 126 for ch in value)
+    ):
+        raise ValueError("malformed Cloudflare client IP header")
+    canonical = _canonical_ip(value)
+    if canonical is None:
+        raise ValueError("malformed Cloudflare client IP header")
+    return canonical
+
+
 def resolve_client_ip(request: Request) -> str:
     """Return the real client address, or raise ValueError on a bad chain.
+
+    Cloudflare: CF-Connecting-IP is trusted ONLY when TRUST_CLOUDFLARE_HEADERS
+    is true AND the direct TCP peer belongs to a verified official Cloudflare
+    IP range. From a verified Cloudflare peer the header is authoritative and
+    X-Forwarded-For/Forwarded are ignored. A non-Cloudflare peer can never use
+    CF-Connecting-IP to spoof the client address.
 
     Forwarded headers are trusted ONLY when TRUST_PROXY_HEADERS is true AND the
     direct TCP peer belongs to a configured TRUSTED_PROXY_CIDRS network. The
@@ -149,7 +174,16 @@ def resolve_client_ip(request: Request) -> str:
     if peer is None:
         # No valid direct peer (in-process test clients, unix sockets): fail
         # closed and ignore forwarding headers.
-        return "0.0.0.0"
+        # Sentinel address, not a bind address.
+        return "0.0.0.0"  # nosec B104
+    if bool(getattr(settings, "trust_cloudflare_headers", False)):
+        from ..cloudflare.ip_ranges import is_cloudflare_ip
+
+        if is_cloudflare_ip(peer, settings):
+            cf_raw = request.headers.get("cf-connecting-ip")
+            if cf_raw is None:
+                return peer
+            return _parse_cf_ip(cf_raw)
     networks = trusted_proxy_networks(settings)
     if not networks or not _ip_in_networks(peer, networks):
         return peer
@@ -243,11 +277,18 @@ def render(request: Request, template: str, ctx: dict[str, Any] | None = None, s
     from .app import templates
 
     session = get_session(request)
+    settings = request.app.state.settings
+    from ..cloudflare.turnstile import turnstile_enabled
+
+    ts_enabled = turnstile_enabled(settings)
     base: dict[str, Any] = {
         "request": request,
         "session": session,
         "csrf_token": session.get("csrf", "") if session else "",
-        "public_base_url": request.app.state.settings.public_base_url,
+        "public_base_url": settings.public_base_url,
+        "is_superadmin": bool(session and int(session.get("uid", 0)) in settings.superadmin_ids),
+        "turnstile_enabled": ts_enabled,
+        "turnstile_site_key": str(getattr(settings, "turnstile_site_key", "") or "") if ts_enabled else "",
     }
     if ctx:
         base.update(ctx)
@@ -288,6 +329,9 @@ def check_csrf(request: Request, token: str | None) -> bool:
 
 def require_csrf(request: Request, token: str | None) -> None:
     if not check_csrf(request, token):
+        from ..monitoring.metrics import record_auth_failure
+
+        record_auth_failure("csrf")
         raise HTTPException(status_code=403, detail="CSRF check failed. Reload the page and try again.")
 
 
@@ -317,7 +361,10 @@ async def load_guild_for_mod(request: Request, guild_id: int) -> tuple[dict[str,
         raise HTTPException(status_code=403, detail="You do not have permission to manage this server.")
     guild = await request.app.state.repo.get_guild(guild_id)
     if not guild:
-        raise HTTPException(status_code=404, detail="Server not configured. Invite CTA Verification and run /cta verification setup in the server.")
+        raise HTTPException(
+            status_code=404,
+            detail="Server not configured. Invite CTA Verification and run /cta verification setup in the server.",
+        )
     return session, guild
 
 
@@ -326,6 +373,9 @@ async def mod_from_post(request: Request, guild_id: int) -> dict[str, Any]:
     form = await request.form()
     token = str(form.get("csrf_token", ""))
     if not check_csrf(request, token):
+        from ..monitoring.metrics import record_auth_failure
+
+        record_auth_failure("csrf")
         raise HTTPException(status_code=403, detail="CSRF check failed. Reload the page and try again.")
     session, _ = await load_guild_for_mod(request, guild_id)
     return session
@@ -354,6 +404,9 @@ async def rate_limit(
     else:
         allowed = limiter.allow(composite, limit, window)
     if not allowed:
+        from ..monitoring.metrics import record_rate_limit_rejection
+
+        record_rate_limit_rejection(key)
         raise HTTPException(status_code=429, detail="Too many requests. Wait a moment and try again.")
 
 

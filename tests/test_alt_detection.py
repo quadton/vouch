@@ -38,10 +38,15 @@ def test_shared_household_network_with_verified_member_is_linked_not_banned():
 
 
 def test_shared_mobile_carrier_ip_never_creates_alt_match():
-    alt = assess_alt(AltInput(
-        banned_ip=True, banned_subnet=True, verified_ip=True, pending_ip=True,
-        network_types={"mobile_carrier"},
-    ))
+    alt = assess_alt(
+        AltInput(
+            banned_ip=True,
+            banned_subnet=True,
+            verified_ip=True,
+            pending_ip=True,
+            network_types={"mobile_carrier"},
+        )
+    )
     assert alt.network_suppressed is True
     assert alt.outcome == OUTCOME_CLEAN
     assert not any(e["signal"].startswith("network_matches") for e in alt.evidence)
@@ -82,10 +87,15 @@ def test_new_account_and_default_avatar_are_risk_context_not_proof():
 
 
 def test_multiple_independent_signals_keep_block_without_device():
-    alt = assess_alt(AltInput(
-        banned_ip=True, banned_subnet=True, name_similar=True, account_age_days=1,
-        score_verdict=VERDICT_BLOCK,
-    ))
+    alt = assess_alt(
+        AltInput(
+            banned_ip=True,
+            banned_subnet=True,
+            name_similar=True,
+            account_age_days=1,
+            score_verdict=VERDICT_BLOCK,
+        )
+    )
     assert alt.downgrade_block_to_review is False
     assert alt.outcome == OUTCOME_SUSPICIOUS
 

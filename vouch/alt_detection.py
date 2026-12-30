@@ -5,13 +5,13 @@ matches are weak evidence; a shared device combined with a banned account is
 strong evidence. Mobile carrier, public Wi-Fi and other shared networks never
 create an automatic alt rejection from a network match alone.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
 
 from .scoring import (
-    FINGERPRINT_MATCH_BANNED,
     FINGERPRINT_MATCH_PENDING,
     FINGERPRINT_MATCH_VERIFIED,
     IP_MATCH_BANNED,
@@ -29,9 +29,7 @@ OUTCOME_LINKED_VERIFIED = "linked_verified"
 OUTCOME_STRONGLY_LINKED_BANNED = "strongly_linked_banned"
 OUTCOME_CONFIRMED_ABUSE = "confirmed_abuse"
 
-SHARED_NETWORK_TYPES = frozenset(
-    {"mobile_carrier", "public_wifi", "education_network", "corporate_network"}
-)
+SHARED_NETWORK_TYPES = frozenset({"mobile_carrier", "public_wifi", "education_network", "corporate_network"})
 
 WEAK_BLOCK_SIGNALS = frozenset(
     {

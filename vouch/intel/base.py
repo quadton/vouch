@@ -5,6 +5,7 @@ Every provider returns a ``ProviderResult``. Missing values are ``None``, not
 failures are explicit states (unavailable, timeout, invalid input, error) and
 are never turned into clean results.
 """
+
 from __future__ import annotations
 
 import datetime as dt
@@ -61,12 +62,8 @@ ALL_CLASSIFICATIONS = (
     CLASS_UNKNOWN,
 )
 
-PROHIBITED_CLASSES = frozenset(
-    {CLASS_CONFIRMED_VPN, CLASS_CONFIRMED_PROXY, CLASS_CONFIRMED_TOR}
-)
-PROBABLE_CLASSES = frozenset(
-    {CLASS_PROBABLE_VPN, CLASS_PROBABLE_PROXY, CLASS_RESIDENTIAL_PROXY_SUSPICION}
-)
+PROHIBITED_CLASSES = frozenset({CLASS_CONFIRMED_VPN, CLASS_CONFIRMED_PROXY, CLASS_CONFIRMED_TOR})
+PROBABLE_CLASSES = frozenset({CLASS_PROBABLE_VPN, CLASS_PROBABLE_PROXY, CLASS_RESIDENTIAL_PROXY_SUSPICION})
 
 # Evidence types, from strongest to weakest
 EVIDENCE_DIRECT_PROVIDER = "direct_provider"
@@ -263,13 +260,13 @@ class IPInfo:
     Never includes the raw IP in stored records.
     """
 
-    country: str = ""        # ISO 3166-1 alpha-2
+    country: str = ""  # ISO 3166-1 alpha-2
     city: str = ""
-    asn: str = ""            # e.g. "AS14061 DigitalOcean"
+    asn: str = ""  # e.g. "AS14061 DigitalOcean"
     organization: str = ""
-    timezone: str = ""       # IANA zone reported for the IP
+    timezone: str = ""  # IANA zone reported for the IP
     flags: set[str] = field(default_factory=set)  # subset of tor, proxy, vpn, hosting
-    source: str = ""         # which provider produced the data
+    source: str = ""  # which provider produced the data
     residential_proxy: bool | None = None
     mobile_carrier: bool | None = None
     connection_type: str = ""
@@ -328,7 +325,6 @@ class IPProvider:
 
     def lookup_result(self, ip: str, context: dict[str, Any] | None = None) -> Any:
         """Return a ProviderResult. Default adapts legacy ``lookup`` results."""
-        import asyncio
 
         async def _run() -> ProviderResult:
             try:

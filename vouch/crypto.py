@@ -7,6 +7,7 @@ Rules enforced here:
 - One-time verification tokens and session cookies are signed with keys
   derived from SESSION_SECRET using domain separation.
 """
+
 from __future__ import annotations
 
 import base64

@@ -1,23 +1,45 @@
 {% extends "base.html" %}
-{% block title %}Checking your account · CTA Verification{% endblock %}
+{% block title %}Checking your account · Vouch{% endblock %}
+{% block description %}Vouch is checking your Discord account. This takes a few seconds.{% endblock %}
+{% block head_extra %}
+{% if turnstile_enabled %}
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
+{% endif %}
+{% endblock %}
 {% block content %}
-<section class="card narrow center" id="verify-root"
-         data-csrf="{{ csrf_token }}"
-         data-guild="{{ guild_name }}"
-         data-guild-id="{{ guild_id }}"
-         data-api="/api/verify/check">
-  <p class="eyebrow">CTA Verification · {{ guild_name }}</p>
-  <div id="verify-loading">
-    <div class="spinner" aria-hidden="true"></div>
-    <h1>Running checks…</h1>
-    <p class="muted">This takes a few seconds. Do not close this tab.</p>
-  </div>
-  <div id="verify-result" hidden></div>
-  <noscript>
-    <h1>JavaScript is required</h1>
-    <p>Turn on JavaScript to finish verification. CTA Verification needs it to build the device fingerprint locally.</p>
-  </noscript>
-</section>
+<div class="verify-shell">
+  <section class="verify-card center" id="verify-root"
+           data-csrf="{{ csrf_token }}"
+           data-guild="{{ guild_name }}"
+           data-guild-id="{{ guild_id }}"
+           data-turnstile-sitekey="{{ turnstile_site_key if turnstile_enabled else '' }}"
+           data-api="/api/verify/check">
+    <div class="verify-brandline">
+      <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-2.9 8.4-7 10-4.1-1.6-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg></span>
+      <span>Vouch · {{ guild_name }}</span>
+    </div>
+    <div id="verify-loading">
+      <div class="spinner" role="status" aria-label="Checking"></div>
+      <h1>Running checks…</h1>
+      <p class="muted">This takes a few seconds. Do not close this tab.</p>
+      <div class="verify-progress" aria-hidden="true"><span class="active"></span><span></span><span></span></div>
+    </div>
+    {% if turnstile_enabled %}
+    <div class="turnstile-box">
+      <div id="turnstile-widget" data-sitekey="{{ turnstile_site_key }}" data-action="verify_check"></div>
+    </div>
+    {% endif %}
+    <div id="verify-result" hidden aria-live="polite"></div>
+    <noscript>
+      <h1>JavaScript is required</h1>
+      <p>Turn on JavaScript to finish verification. Vouch needs it to build the device signals locally in your browser.</p>
+    </noscript>
+    <div class="trust-note">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></svg>
+      <span>Raw network addresses and raw device fingerprints are hashed on the server and never stored.{% if turnstile_enabled %} This page loads Cloudflare Turnstile only for abuse protection.{% else %} This page loads no third-party scripts.{% endif %}</span>
+    </div>
+  </section>
+</div>
 {% endblock %}
 {% block scripts %}
 <script src="/static/verify.js" defer></script>

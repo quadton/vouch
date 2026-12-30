@@ -3,16 +3,20 @@
 All timestamps are timezone-aware UTC datetimes. Only hashes and coarse data
 are ever passed to this layer by the verification code.
 """
+
 from __future__ import annotations
 
 import datetime as dt
 import json
+import time
 import uuid
 from typing import Any, Iterable
 
 import asyncpg
 
-from .anti_alt.models import FingerprintObservation, NetworkObservation, RelationshipRecord
+from .monitoring.metrics import record_db_connection_failure, record_db_query
+
+from .anti_alt.models import FingerprintObservation, NetworkObservation
 from .models import (
     HASH_KIND_FINGERPRINT,
     HASH_KIND_IP,
@@ -21,10 +25,6 @@ from .models import (
     HASH_STATUS_VERIFIED,
     STATUS_APPROVED,
     STATUS_BANNED,
-    STATUS_BLOCKED,
-    STATUS_EXPIRED,
-    STATUS_RETRY,
-    STATUS_REVIEW,
     strip_location_fields,
 )
 
@@ -57,12 +57,86 @@ def _as_uuid(value: Any) -> uuid.UUID:
 
 
 async def _init_connection(conn: asyncpg.Connection) -> None:
-    await conn.set_type_codec(
-        "jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog"
-    )
-    await conn.set_type_codec(
-        "json", encoder=json.dumps, decoder=json.loads, schema="pg_catalog"
-    )
+    await conn.set_type_codec("jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog")
+    await conn.set_type_codec("json", encoder=json.dumps, decoder=json.loads, schema="pg_catalog")
+
+
+async def _timed_query(operation: str, awaitable: Any) -> Any:
+    started = time.perf_counter()
+    try:
+        return await awaitable
+    except Exception:
+        record_db_query(operation, time.perf_counter() - started, failed=True)
+        raise
+    else:
+        record_db_query(operation, time.perf_counter() - started)
+
+
+class _TimedConnection:
+    """Wraps an asyncpg connection to record query latency metrics."""
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._conn, name)
+
+    async def fetch(self, *args: Any, **kwargs: Any) -> Any:
+        return await _timed_query("fetch", self._conn.fetch(*args, **kwargs))
+
+    async def fetchrow(self, *args: Any, **kwargs: Any) -> Any:
+        return await _timed_query("fetchrow", self._conn.fetchrow(*args, **kwargs))
+
+    async def fetchval(self, *args: Any, **kwargs: Any) -> Any:
+        return await _timed_query("fetchval", self._conn.fetchval(*args, **kwargs))
+
+    async def execute(self, *args: Any, **kwargs: Any) -> Any:
+        return await _timed_query("execute", self._conn.execute(*args, **kwargs))
+
+    async def executemany(self, *args: Any, **kwargs: Any) -> Any:
+        return await _timed_query("executemany", self._conn.executemany(*args, **kwargs))
+
+
+class _TimedAcquire:
+    def __init__(self, pool: Any) -> None:
+        self._pool = pool
+        self._cm: Any = None
+
+    async def __aenter__(self) -> _TimedConnection:
+        self._cm = self._pool.acquire()
+        conn = await self._cm.__aenter__()
+        return _TimedConnection(conn)
+
+    async def __aexit__(self, *exc: Any) -> Any:
+        return await self._cm.__aexit__(*exc)
+
+
+class _TimedPool:
+    """Wraps an asyncpg pool with query timing and connection failure metrics."""
+
+    def __init__(self, pool: Any) -> None:
+        self._pool = pool
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._pool, name)
+
+    def acquire(self) -> _TimedAcquire:
+        return _TimedAcquire(self._pool)
+
+    async def fetch(self, *args: Any, **kwargs: Any) -> Any:
+        return await _timed_query("fetch", self._pool.fetch(*args, **kwargs))
+
+    async def fetchrow(self, *args: Any, **kwargs: Any) -> Any:
+        return await _timed_query("fetchrow", self._pool.fetchrow(*args, **kwargs))
+
+    async def fetchval(self, *args: Any, **kwargs: Any) -> Any:
+        return await _timed_query("fetchval", self._pool.fetchval(*args, **kwargs))
+
+    async def execute(self, *args: Any, **kwargs: Any) -> Any:
+        return await _timed_query("execute", self._pool.execute(*args, **kwargs))
+
+    async def close(self) -> None:
+        await self._pool.close()
 
 
 class Repository:
@@ -76,14 +150,23 @@ class Repository:
     async def connect(cls, database_url: str, *, min_size: int = 1, max_size: int = 10) -> "Repository":
         if not database_url:
             raise RuntimeError("DATABASE_URL is not configured")
-        pool = await asyncpg.create_pool(
-            dsn=database_url,
-            min_size=max(1, int(min_size)),
-            max_size=max(1, int(max_size)),
-            init=_init_connection,
-            command_timeout=20,
-        )
-        return cls(pool)
+        try:
+            pool = await asyncpg.create_pool(
+                dsn=database_url,
+                min_size=max(1, int(min_size)),
+                max_size=max(1, int(max_size)),
+                init=_init_connection,
+                command_timeout=20,
+            )
+        except Exception:
+            record_db_connection_failure()
+            raise
+        return cls(_TimedPool(pool))
+
+    async def ping(self) -> bool:
+        """Lightweight database connectivity check for readiness."""
+        value = await self.pool.fetchval("select 1")
+        return value == 1
 
     async def close(self) -> None:
         await self.pool.close()
@@ -104,22 +187,20 @@ class Repository:
                 """
             )
             for path in sorted(migrations_dir.glob("*.sql")):
-                exists = await conn.fetchval(
-                    "select 1 from schema_migrations where name = $1", path.name
-                )
+                exists = await conn.fetchval("select 1 from schema_migrations where name = $1", path.name)
                 if exists:
                     continue
                 sql = path.read_text(encoding="utf-8")
                 async with conn.transaction():
                     await conn.execute(sql)
-                    await conn.execute(
-                        "insert into schema_migrations (name) values ($1)", path.name
-                    )
+                    await conn.execute("insert into schema_migrations (name) values ($1)", path.name)
                 applied.append(path.name)
         return applied
 
     # ------------------------------------------------------------------ guilds
-    async def ensure_guild(self, guild_id: int, name: str = "", defaults: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def ensure_guild(
+        self, guild_id: int, name: str = "", defaults: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         defaults = defaults or {}
         row = await self.pool.fetchrow(
             """
@@ -158,6 +239,7 @@ class Repository:
             "log_retention_days",
             "min_account_age_days",
             "security_settings",
+            "alt_policy",
         }
         sets: list[str] = []
         args: list[Any] = []
@@ -171,7 +253,8 @@ class Repository:
         if not sets:
             return await self.get_guild(guild_id)
         args.append(guild_id)
-        sql = f"update guilds set {', '.join(sets)}, updated_at = now() where id = ${len(args)} returning *"
+        # Key names come from the allowlist above; values are bound parameters.
+        sql = f"update guilds set {', '.join(sets)}, updated_at = now() where id = ${len(args)} returning *"  # nosec B608
         row = await self.pool.fetchrow(sql, *args)
         return dict(row) if row else None
 
@@ -199,9 +282,7 @@ class Repository:
         )
 
     async def get_token(self, token_hash: str) -> dict[str, Any] | None:
-        row = await self.pool.fetchrow(
-            "select * from verification_tokens where token_hash = $1", token_hash
-        )
+        row = await self.pool.fetchrow("select * from verification_tokens where token_hash = $1", token_hash)
         return dict(row) if row else None
 
     async def consume_token(self, token_hash: str, now: dt.datetime) -> bool:
@@ -374,9 +455,7 @@ class Repository:
         return dict(row)
 
     async def get_verification(self, verification_id: Any) -> dict[str, Any] | None:
-        row = await self.pool.fetchrow(
-            "select * from verifications where id = $1", _as_uuid(verification_id)
-        )
+        row = await self.pool.fetchrow("select * from verifications where id = $1", _as_uuid(verification_id))
         return dict(row) if row else None
 
     async def update_verification(self, verification_id: Any, fields: dict[str, Any]) -> dict[str, Any] | None:
@@ -424,13 +503,12 @@ class Repository:
         if not sets:
             return await self.get_verification(verification_id)
         args.append(_as_uuid(verification_id))
-        sql = f"update verifications set {', '.join(sets)}, updated_at = now() where id = ${len(args)} returning *"
+        # Key names come from the allowlist above; values are bound parameters.
+        sql = f"update verifications set {', '.join(sets)}, updated_at = now() where id = ${len(args)} returning *"  # nosec B608
         row = await self.pool.fetchrow(sql, *args)
         return dict(row) if row else None
 
-    async def list_verifications(
-        self, guild_id: int, statuses: Iterable[str], limit: int = 50
-    ) -> list[dict[str, Any]]:
+    async def list_verifications(self, guild_id: int, statuses: Iterable[str], limit: int = 50) -> list[dict[str, Any]]:
         statuses = list(statuses)
         rows = await self.pool.fetch(
             """
@@ -658,7 +736,12 @@ class Repository:
 
     # --------------------------------------------------------------- mod decisions
     async def approve_verification(
-        self, verification_id: Any, actor_id: int | None, actor_name: str, note: str = "", expires_at: dt.datetime | None = None
+        self,
+        verification_id: Any,
+        actor_id: int | None,
+        actor_name: str,
+        note: str = "",
+        expires_at: dt.datetime | None = None,
     ) -> dict[str, Any] | None:
         vid = _as_uuid(verification_id)
         now = _now()
@@ -670,10 +753,13 @@ class Repository:
                     set status = $2, verdict = 'pass', rejection_code = '', enforced = false,
                         decided_at = $3, decided_by = $4, decision_note = $5,
                         updated_at = $3, review_reason = '',
+                        clean_pct = least(100, greatest(0, 100 - coalesce(points, 0))),
                         card = case when card is null then null
                                     else card || jsonb_build_object(
                                         'verdict', 'pass', 'review_reason', '',
-                                        'rejection_code', '', 'enforced', false
+                                        'rejection_code', '', 'enforced', false,
+                                        'clean_pct', least(100, greatest(0, 100 - coalesce(points, 0))),
+                                        'security_status', 'verified'
                                     ) end
                     where id = $1 and status = 'review'
                       and coalesce(rejection_code, '') <> 'prohibited_connection'
@@ -729,8 +815,16 @@ class Repository:
                 row = await conn.fetchrow(
                     """
                     update verifications
-                    set status = $2, verdict = 'block', decided_at = $3, decided_by = $4,
-                        decision_note = $5, updated_at = $3, review_reason = ''
+                    set status = $2, verdict = 'block', clean_pct = 0,
+                        decided_at = $3, decided_by = $4,
+                        decision_note = $5, updated_at = $3, review_reason = '',
+                        card = case when card is null then null
+                                    else card || jsonb_build_object(
+                                        'verdict', 'block', 'review_reason', '',
+                                        'clean_pct', 0,
+                                        'rejection_code', 'blocked', 'enforced', true,
+                                        'security_status', 'blocked'
+                                    ) end
                     where id = $1 returning *
                     """,
                     vid,
@@ -888,9 +982,7 @@ class Repository:
         return [dict(r) for r in rows]
 
     async def mark_flag_role_removed(self, flag_id: int) -> None:
-        await self.pool.execute(
-            "update account_flags set role_removed_at = now() where id = $1", flag_id
-        )
+        await self.pool.execute("update account_flags set role_removed_at = now() where id = $1", flag_id)
 
     # ------------------------------------------------------------------ appeals
     async def create_appeal(
@@ -1038,10 +1130,13 @@ class Repository:
                             set status = 'approved', verdict = 'pass', rejection_code = '',
                                 enforced = false, decided_at = now(), decided_by = $2,
                                 decision_note = $3, updated_at = now(), review_reason = '',
+                                clean_pct = least(100, greatest(0, 100 - coalesce(points, 0))),
                                 card = case when card is null then null
                                             else card || jsonb_build_object(
                                                 'verdict', 'pass', 'review_reason', '',
-                                                'rejection_code', '', 'enforced', false
+                                                'rejection_code', '', 'enforced', false,
+                                                'clean_pct', least(100, greatest(0, 100 - coalesce(points, 0))),
+                                                'security_status', 'verified'
                                             ) end
                             where id = $1
                             """,
@@ -1096,9 +1191,7 @@ class Repository:
 
     async def list_audit(self, guild_id: int | None, limit: int = 100) -> list[dict[str, Any]]:
         if guild_id is None:
-            rows = await self.pool.fetch(
-                "select * from audit_log order by created_at desc, id desc limit $1", limit
-            )
+            rows = await self.pool.fetch("select * from audit_log order by created_at desc, id desc limit $1", limit)
         else:
             rows = await self.pool.fetch(
                 "select * from audit_log where guild_id = $1 order by created_at desc, id desc limit $2",
@@ -1282,7 +1375,9 @@ class Repository:
             max(5, int(delay_seconds)),
         )
 
-    async def list_log_events(self, guild_id: int, category: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+    async def list_log_events(
+        self, guild_id: int, category: str | None = None, limit: int = 50
+    ) -> list[dict[str, Any]]:
         if category:
             rows = await self.pool.fetch(
                 "select * from log_events where guild_id = $1 and category = $2 order by created_at desc limit $3",
@@ -1396,9 +1491,7 @@ class Repository:
         )
         return [dict(r) for r in rows]
 
-    async def get_account_statuses(
-        self, guild_id: int, discord_ids: Iterable[int]
-    ) -> dict[int, str]:
+    async def get_account_statuses(self, guild_id: int, discord_ids: Iterable[int]) -> dict[int, str]:
         ids = [int(i) for i in {int(x) for x in discord_ids if int(x) > 0}]
         if not ids:
             return {}
@@ -1667,6 +1760,50 @@ class Repository:
                     list(evidence or []),
                 )
 
+    # ------------------------------------------------------------ monitoring
+    async def add_monitoring_incident(self, kind: str, severity: str, summary: str, value: float = 0.0) -> None:
+        await self.pool.execute(
+            """
+            insert into operational_incidents (kind, severity, summary, value)
+            values ($1, $2, $3, $4)
+            """,
+            str(kind)[:64],
+            str(severity)[:16],
+            str(summary)[:200],
+            float(value),
+        )
+
+    async def list_monitoring_incidents(self, limit: int = 50) -> list[dict[str, Any]]:
+        rows = await self.pool.fetch(
+            "select * from operational_incidents order by created_at desc limit $1",
+            max(1, int(limit)),
+        )
+        return [dict(row) for row in rows]
+
+    async def record_bot_heartbeat(
+        self,
+        instance_id: str,
+        guild_count: int = 0,
+        latency_ms: float | None = None,
+    ) -> None:
+        await self.pool.execute(
+            """
+            insert into bot_heartbeats (instance_id, guild_count, latency_ms, started_at, last_seen_at)
+            values ($1, $2, $3, now(), now())
+            on conflict (instance_id) do update set
+                guild_count = excluded.guild_count,
+                latency_ms = excluded.latency_ms,
+                last_seen_at = now()
+            """,
+            str(instance_id)[:64],
+            int(guild_count),
+            latency_ms,
+        )
+
+    async def get_bot_heartbeat(self) -> dict[str, Any] | None:
+        row = await self.pool.fetchrow("select * from bot_heartbeats order by last_seen_at desc limit 1")
+        return dict(row) if row else None
+
     # ------------------------------------------------------------------ cleanup
     async def cleanup(self, now: dt.datetime | None = None) -> dict[str, int]:
         """Delete expired data. Safe to run often (bot runs it every 15 minutes)."""
@@ -1682,9 +1819,7 @@ class Repository:
                 counts["fingerprint_observations_deleted"] = int(r.split()[-1])
                 r = await conn.execute("delete from network_observations where expires_at <= $1", now)
                 counts["network_observations_deleted"] = int(r.split()[-1])
-                r = await conn.execute(
-                    "delete from account_relationships where expires_at <= $1", now
-                )
+                r = await conn.execute("delete from account_relationships where expires_at <= $1", now)
                 counts["relationships_deleted"] = int(r.split()[-1])
                 r = await conn.execute(
                     "delete from verification_evidence where created_at < $1::timestamptz - interval '180 days'",
@@ -1731,7 +1866,12 @@ class Repository:
                         """,
                         row["guild_id"],
                         f"verification:{row['id']}:expired",
-                        {"user_id": row["discord_id"], "decision": "expired", "risk": "low", "summary": "Verification link or review card expired"},
+                        {
+                            "user_id": row["discord_id"],
+                            "decision": "expired",
+                            "risk": "low",
+                            "summary": "Verification link or review card expired",
+                        },
                     )
                 counts["review_cards_expired"] = len(rows)
 
@@ -1771,4 +1911,13 @@ class Repository:
                     now,
                 )
                 counts["log_events_deleted"] = int(r.split()[-1])
+                # Operational incidents and stale bot heartbeats are bounded.
+                await conn.execute(
+                    "delete from operational_incidents where created_at < $1::timestamptz - interval '30 days'",
+                    now,
+                )
+                await conn.execute(
+                    "delete from bot_heartbeats where last_seen_at < $1::timestamptz - interval '7 days'",
+                    now,
+                )
         return counts

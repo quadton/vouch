@@ -225,7 +225,9 @@ def test_cluster_join_burst_timezone_signals():
     assert burst.fired == [JOIN_BURST_INVITE] and burst.points == 15
     assert score_context(baseline(recent_invite_joins=4)).points == 0
 
-    mismatch = score_context(baseline(browser_timezone="Europe/Berlin", ip_country="US", ip_timezone="America/New_York"))
+    mismatch = score_context(
+        baseline(browser_timezone="Europe/Berlin", ip_country="US", ip_timezone="America/New_York")
+    )
     assert mismatch.fired == [TIMEZONE_MISMATCH] and mismatch.points == 10
 
 

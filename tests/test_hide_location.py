@@ -23,9 +23,7 @@ def test_moderator_api_views_strip_location_fields():
     assert "ip_hash" not in view
     assert view["card"] == {"ip_flags": ["vpn"], "points": 25}
 
-    audit = _audit_view(
-        {"action": "verification.approved", "details": {"card": card, "note": "ok"}}
-    )
+    audit = _audit_view({"action": "verification.approved", "details": {"card": card, "note": "ok"}})
     assert audit["details"]["card"] == {"ip_flags": ["vpn"], "points": 25}
     assert audit["details"]["note"] == "ok"
     assert strip_location_fields({"ip_city": "X", "ok": 1}) == {"ok": 1}

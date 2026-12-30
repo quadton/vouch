@@ -1,6 +1,6 @@
-/* CTA Verification verify page. Builds a local device fingerprint, sends it
-   once with the browser timezone, and renders the verdict. No third-party
-   scripts. Confirmed unsupported connections end verification immediately. */
+/* Vouch verify page. Builds a local device fingerprint, sends it once with the
+   browser timezone, and renders the verdict. No third-party scripts.
+   Confirmed unsupported connections end verification immediately. */
 (function () {
   "use strict";
 
@@ -10,8 +10,78 @@
   var csrf = root.getAttribute("data-csrf") || "";
   var api = root.getAttribute("data-api") || "/api/verify/check";
   var guildId = root.getAttribute("data-guild-id") || "";
+  var turnstileSiteKey = root.getAttribute("data-turnstile-sitekey") || "";
   var loading = document.getElementById("verify-loading");
   var resultBox = document.getElementById("verify-result");
+
+  /* Cloudflare Turnstile (optional anti-abuse layer). The widget is rendered
+     explicitly with action "verify_check"; the server validates the token.
+     When no site key is configured, nothing is loaded or sent. */
+  var turnstileWidgetId = null;
+  var turnstileLatestToken = "";
+  var turnstileWaiter = null;
+
+  function onTurnstileToken(token) {
+    turnstileLatestToken = typeof token === "string" ? token : "";
+    if (turnstileWaiter) {
+      var resolve = turnstileWaiter;
+      turnstileWaiter = null;
+      resolve(turnstileLatestToken);
+    }
+  }
+
+  function renderTurnstile() {
+    if (!turnstileSiteKey) return true;
+    if (!window.turnstile || typeof window.turnstile.render !== "function") return false;
+    if (turnstileWidgetId === null) {
+      try {
+        turnstileWidgetId = window.turnstile.render("#turnstile-widget", {
+          sitekey: turnstileSiteKey,
+          action: "verify_check",
+          callback: function (token) { onTurnstileToken(token); },
+          "expired-callback": function () { turnstileLatestToken = ""; },
+          "timeout-callback": function () { turnstileLatestToken = ""; },
+          "error-callback": function () { onTurnstileToken(""); }
+        });
+      } catch (e) {
+        turnstileWidgetId = null;
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function waitForTurnstileScript(attempts) {
+    if (!turnstileSiteKey) return;
+    if (renderTurnstile()) return;
+    if (attempts > 80) return;
+    setTimeout(function () { waitForTurnstileScript(attempts + 1); }, 100);
+  }
+
+  function resetTurnstile() {
+    turnstileLatestToken = "";
+    if (turnstileSiteKey && turnstileWidgetId !== null && window.turnstile && typeof window.turnstile.reset === "function") {
+      try { window.turnstile.reset(turnstileWidgetId); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function waitForTurnstileToken(timeoutMs) {
+    return new Promise(function (resolve) {
+      if (!turnstileSiteKey) { resolve(""); return; }
+      var existing = turnstileLatestToken;
+      if (!existing && turnstileWidgetId !== null && window.turnstile && typeof window.turnstile.getResponse === "function") {
+        try { existing = window.turnstile.getResponse(turnstileWidgetId) || ""; } catch (e) { existing = ""; }
+      }
+      if (existing) { resolve(existing); return; }
+      turnstileWaiter = resolve;
+      setTimeout(function () {
+        if (turnstileWaiter === resolve) {
+          turnstileWaiter = null;
+          resolve("");
+        }
+      }, timeoutMs);
+    });
+  }
 
   function el(tag, className, text) {
     var node = document.createElement(tag);
@@ -224,6 +294,7 @@
     var bar = document.createElement("progress");
     bar.max = 100;
     bar.value = data.clean_pct;
+    bar.setAttribute("aria-label", "Clean percentage");
     parent.appendChild(bar);
   }
 
@@ -241,12 +312,12 @@
       renderScore(box, data);
       box.appendChild(el("p", "", data.message || "Welcome in. The verified role is granted in the server within a few seconds."));
       addChecks(box, data.checks);
-      box.appendChild(el("p", "muted small", "CTA Verification kept only salted hashes and coarse connection data from this check. The raw values are already gone."));
+      box.appendChild(el("p", "muted small", "Vouch kept only salted hashes and coarse connection data from this check. The raw values are already gone."));
     } else if (status === "review") {
       box.appendChild(el("p", "eyebrow", "Held for review"));
       box.appendChild(el("h1", "", "A moderator will review your account"));
       renderScore(box, data);
-      box.appendChild(el("p", "muted small", "This percentage counts the risk score only. Account correlation checks can still hold an account for review."));
+      box.appendChild(el("p", "muted small", "This percentage reflects the final result, including score and account correlation checks."));
       box.appendChild(el("p", "", data.message || "Your account is held for moderator review. You do not need to do anything now."));
       if (data.review_reason) {
         var why = el("p", "small");
@@ -309,6 +380,16 @@
     resultBox.hidden = true;
     loading.hidden = false;
     try {
+      var turnstileToken = "";
+      if (turnstileSiteKey) {
+        turnstileToken = await waitForTurnstileToken(30000);
+        if (!turnstileToken) {
+          renderError("Complete the security check and try again.");
+          return;
+        }
+        // Tokens are single use: request a fresh one for any retry.
+        resetTurnstile();
+      }
       var fingerprint = await collectFingerprint();
       var deviceFingerprint = await collectDeviceFingerprint();
       var structured = await collectStructuredFingerprint();
@@ -320,7 +401,8 @@
           device_fingerprint: deviceFingerprint,
           timezone: browserTimezone(),
           fingerprint_version: "3",
-          fingerprint_data: structured
+          fingerprint_data: structured,
+          turnstile_token: turnstileToken
         }),
         credentials: "same-origin"
       });
@@ -339,5 +421,8 @@
     }
   }
 
+  if (turnstileSiteKey) {
+    waitForTurnstileScript(0);
+  }
   runCheck();
 })();

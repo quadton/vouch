@@ -1,4 +1,4 @@
-# CTA Verification (Vouch)
+# Vouch (formerly CTA Verification)
 
 CTA Verification is a privacy-first Discord verification bot. It keeps out alt accounts, VPNs, proxies and ban evaders. It was built as a safer, stronger alternative to Double Counter after the October 2026 breach.
 
@@ -94,6 +94,7 @@ migrations/002_cta_upgrade.sql
 migrations/003_security_hardening.sql
 migrations/004_anti_alt_engine.sql
 migrations/005_remove_stored_location.sql
+migrations/006_monitoring_and_policy.sql
 api/index.py           Vercel serverless entry
 run_web.py             local web server entry
 scripts/update_intel.py  refresh bundled Tor / hosting / timezone data
@@ -113,7 +114,7 @@ tests/                 scoring, crypto and verify-flow tests
 
 1. Create a Supabase project. Copy the PostgreSQL connection string.
 2. Set `DATABASE_URL`. Use the session/direct URL for the bot and web server. For Vercel serverless, use the pooled transaction URL.
-3. Migrations run automatically on bot start (`Repository.run_migrations`). To apply by hand, run `migrations/001_init.sql`, `migrations/002_cta_upgrade.sql`, `migrations/003_security_hardening.sql`, `migrations/004_anti_alt_engine.sql` and `migrations/005_remove_stored_location.sql` in the Supabase SQL editor. Migration 003 is additive only (`oauth_states` table). Migration 004 is additive only: a fingerprint version registry, version columns on existing hash/verification rows, and observation, signal index, network observation, relationship and evidence tables with indexes. Migration 005 removes stored country, city, network name and organization from existing cards and audit card snapshots. Existing rows remain valid and old exact-hash behavior is preserved.
+3. Migrations run automatically on bot start (`Repository.run_migrations`). To apply by hand, run `migrations/001_init.sql`, `migrations/002_cta_upgrade.sql`, `migrations/003_security_hardening.sql`, `migrations/004_anti_alt_engine.sql` and `migrations/005_remove_stored_location.sql` and `migrations/006_monitoring_and_policy.sql` in the Supabase SQL editor. Migration 006 is additive only: a per-guild `alt_policy` setting (default `standard`) and `operational_incidents` / `bot_heartbeats` monitoring tables. See `docs/MIGRATIONS.md`. Migration 003 is additive only (`oauth_states` table). Migration 004 is additive only: a fingerprint version registry, version columns on existing hash/verification rows, and observation, signal index, network observation, relationship and evidence tables with indexes. Migration 005 removes stored country, city, network name and organization from existing cards and audit card snapshots. Existing rows remain valid and old exact-hash behavior is preserved.
 
 ### 3. Environment
 
@@ -271,3 +272,18 @@ The Discord command group is `/cta`. User-facing text uses the name CTA Verifica
 - `scripts/update_intel.py` — refresh bundled Tor, hosting and timezone data.
 - `scripts/smoke_db.py` — end-to-end check against a real local PostgreSQL. Needs `pip install pgserver` (development only). It applies the migration, runs verification, alt confirmation, inheritance, appeals and cleanup, then checks that no raw IP or fingerprint is in the database.
 - `scripts/dev_preview_pg.py` — starts a throwaway local PostgreSQL and seeds a demo server for UI work.
+
+
+## Platform upgrade: monitoring and anti-alt reliability
+
+Vouch now includes a complete observability layer and fail-closed anti-alt evidence retrieval:
+
+- Health endpoints: `/health/live` (no external dependencies), `/health/ready` (database check, `503` when down), `/health` (coarse component report) and `/metrics` (Prometheus, protected by `MONITORING_TOKEN` or a superadmin session).
+- Superadmin monitoring dashboard at `/dashboard/monitoring`. It shows only collected metrics and labels counters "since process start"; it never invents history.
+- Optional Sentry error tracking (`SENTRY_DSN`, sampling controls, PII scrubbing) and optional Discord alert webhook (`ALERT_WEBHOOK_URL`) with threshold/duration/cooldown/dedup rules.
+- Configured alerts cover database loss, elevated 5xx rate, latency, verification failures, anti-alt retrieval failures, provider outages, circuit-breaker activations, high memory and background worker failures.
+- Anti-alt retrieval failures return typed outcomes (`ok_matches`, `ok_no_matches`, `partial_failure`, `complete_failure`) and mark the assessment degraded. Degraded checks follow `ANTI_ALT_RETRIEVAL_FAILURE_POLICY` (`retry` default, or `review`); they never approve cleanly, never store hashes and never auto-ban. Strong independent evidence still blocks.
+- Per-server `alt_policy` (`standard`, `high_risk_review`, `strict`) controls how suspicious/high-risk correlation affects verification. `standard` keeps old clean-score approvals and holds uncertain/manual-review results.
+- Fingerprint accuracy evaluation utilities live in `vouch/anti_alt/evaluation.py` with synthetic fixtures in `tests/test_fingerprint_evaluation.py` (confusion matrix, precision, recall, F1, FPR, FNR). Results are synthetic calibration checks, not real-world accuracy benchmarks.
+
+Full documentation: root `README.md`, `docs/MONITORING.md`, `docs/ANTI_ALT.md`, `docs/PROVIDERS.md`, `docs/DEPLOYMENT.md`, `docs/MIGRATIONS.md`, `docs/TROUBLESHOOTING.md`, `SECURITY.md`, `PRIVACY.md`, `CONTRIBUTING.md`.

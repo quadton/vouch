@@ -1,4 +1,6 @@
 {% set card = item.card or {} %}
+{% set raw_clean = card.clean_pct if card.clean_pct is defined else item.clean_pct %}
+{% set shown_clean = raw_clean|clean_pct(item.status, item.points if item.points is defined else 0) %}
 <article class="card">
   <div class="card-head">
     <div>
@@ -14,8 +16,8 @@
 
   <div class="grid two">
     <div>
-      <div class="score">{{ card.clean_pct if card.clean_pct is defined else item.clean_pct }}<small>% clean</small></div>
-      <progress max="100" value="{{ card.clean_pct if card.clean_pct is defined else item.clean_pct }}"></progress>
+      <div class="score">{{ shown_clean }}<small>% clean</small></div>
+      <progress max="100" value="{{ shown_clean }}"></progress>
       <p class="muted small">{{ card.points if card.points is defined else item.points }} risk points · checked {{ (card.checked_at or item.created_at)|dt }}</p>
       {% if item.review_reason %}<p class="small"><strong>Reason:</strong> {{ item.review_reason }}</p>{% endif %}
     </div>

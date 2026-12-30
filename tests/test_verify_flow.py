@@ -41,7 +41,9 @@ async def issue_token(repo: FakeRepo, settings, raw: str, discord_id: int, invit
     )
 
 
-def oauth_login(client: TestClient, oauth: FakeOAuth, code: str, next_url: str, flow: str = "verify", follow: bool = False):
+def oauth_login(
+    client: TestClient, oauth: FakeOAuth, code: str, next_url: str, flow: str = "verify", follow: bool = False
+):
     resp = client.get(f"/auth/login?flow={flow}&next={next_url}", follow_redirects=False)
     assert resp.status_code == 302, resp.text
     location = resp.headers["location"]
@@ -50,7 +52,15 @@ def oauth_login(client: TestClient, oauth: FakeOAuth, code: str, next_url: str, 
     return client.get(f"/auth/callback?code={code}&state={state}", follow_redirects=follow)
 
 
-def start_verification(client: TestClient, oauth: FakeOAuth, repo: FakeRepo, settings, raw: str, discord_id: int, oauth_user: DiscordUser | None = None) -> str:
+def start_verification(
+    client: TestClient,
+    oauth: FakeOAuth,
+    repo: FakeRepo,
+    settings,
+    raw: str,
+    discord_id: int,
+    oauth_user: DiscordUser | None = None,
+) -> str:
     oauth.users["code1"] = oauth_user or user(discord_id)
     landing = client.get(f"/verify/{GUILD_ID}/{raw}")
     assert landing.status_code == 200
@@ -80,7 +90,9 @@ def run_check(
     )
 
 
-def mod_login(client: TestClient, oauth: FakeOAuth, repo: FakeRepo, discord_id: int = 555, next_url: str | None = None) -> str:
+def mod_login(
+    client: TestClient, oauth: FakeOAuth, repo: FakeRepo, discord_id: int = 555, next_url: str | None = None
+) -> str:
     oauth.users["modcode"] = DiscordUser(id=discord_id, username="moduser", global_name="Mod", avatar="modavatar")
     oauth.guilds["modcode"] = [{"id": str(GUILD_ID), "permissions": "32", "owner": False}]
     target = next_url or f"/dashboard/guild/{GUILD_ID}/queue"
@@ -150,7 +162,9 @@ async def test_pass_flow_stores_only_hashes(client, settings, repo: FakeRepo, in
     assert [g["discord_id"] for g in grants] == [OLD_ID]
 
 
-async def test_vpn_connection_is_rejected_immediately(client, settings, repo: FakeRepo, intel: FakeIntel, oauth: FakeOAuth):
+async def test_vpn_connection_is_rejected_immediately(
+    client, settings, repo: FakeRepo, intel: FakeIntel, oauth: FakeOAuth
+):
     raw_token = "vpn-token"
     await issue_token(repo, settings, raw_token, OLD_ID)
     csrf = start_verification(client, oauth, repo, settings, raw_token, OLD_ID)
@@ -202,16 +216,22 @@ async def test_vpn_connection_is_rejected_immediately(client, settings, repo: Fa
     assert appeal.status_code == 403
 
 
-async def test_review_band_linked_account_confirm_alt_and_inheritance(client, settings, repo: FakeRepo, intel: FakeIntel, oauth: FakeOAuth):
+async def test_review_band_linked_account_confirm_alt_and_inheritance(
+    client, settings, repo: FakeRepo, intel: FakeIntel, oauth: FakeOAuth
+):
     shared_ip = "203.0.113.50"
     # Existing verified member "alice" on the shared IP
     alice_ip, alice_subnet = ip_hashes(settings.hash_pepper, shared_ip)
     alice_fp = fingerprint_hash(settings.hash_pepper, "alice-device")
     await repo.ensure_guild(GUILD_ID, "Test Server")
     await repo.upsert_hashes(
-        GUILD_ID, 900, "alice", "00000000-0000-0000-0000-000000000900",
+        GUILD_ID,
+        900,
+        "alice",
+        "00000000-0000-0000-0000-000000000900",
         {"ip": alice_ip, "subnet": alice_subnet, "fingerprint": alice_fp},
-        "verified", dt.datetime.now(UTC) + dt.timedelta(days=90),
+        "verified",
+        dt.datetime.now(UTC) + dt.timedelta(days=90),
     )
 
     bob_id = OLD_ID + 3
@@ -230,7 +250,12 @@ async def test_review_band_linked_account_confirm_alt_and_inheritance(client, se
 
     verification = await repo.get_verification(data["verification_id"])
     linked = verification["card"]["linked_accounts"]
-    assert any(l["discord_id"] == 900 and l["relation"] == "shares network with a verified member" and l["status"] == "verified" for l in linked)
+    assert any(
+        link["discord_id"] == 900
+        and link["relation"] == "shares network with a verified member"
+        and link["status"] == "verified"
+        for link in linked
+    )
     stored = [h for h in repo.hashes if h["discord_id"] == bob_id]
     assert stored and all(h["status"] == "review" for h in stored)
 
@@ -251,6 +276,9 @@ async def test_review_band_linked_account_confirm_alt_and_inheritance(client, se
 
     bob_after = await repo.get_verification(data["verification_id"])
     assert bob_after["status"] == "banned"
+    assert bob_after["clean_pct"] == 0
+    assert bob_after["card"]["clean_pct"] == 0
+    assert bob_after["card"]["verdict"] == "block"
     assert any(b["discord_id"] == bob_id and b["username"] == "bob" for b in repo.banned)
     bob_hashes = [h for h in repo.hashes if h["discord_id"] == bob_id]
     assert bob_hashes and all(h["status"] == "banned" for h in bob_hashes)
@@ -269,9 +297,13 @@ async def test_review_band_linked_account_confirm_alt_and_inheritance(client, se
     data2 = resp2.json()
     assert data2["status"] == "blocked"
     assert data2["verdict"] == "block"
+    assert data2["clean_pct"] == 0
     assert data2["retryable"] is False
     fired = {c["key"] for c in data2["checks"]}
     assert {"ip_match_banned", "fingerprint_match_banned", "subnet_match_banned"} <= fired
+    refreshed = run_check(client2, csrf2, shared_ip, fp="bob-device").json()
+    assert refreshed["status"] == "blocked"
+    assert refreshed["clean_pct"] == 0
     # Raw values still absent from stored data
     blob = json.dumps({"h": repo.hashes, "v": repo.verifications}, default=str)
     assert shared_ip not in blob and "bob-device" not in blob
@@ -282,14 +314,21 @@ async def test_hard_block_and_appeal_flow(client, settings, repo: FakeRepo, inte
     # Banned alt with a known device fingerprint and a similar name
     banned_fp = fingerprint_hash(settings.hash_pepper, "bad-device")
     await repo.upsert_hashes(
-        GUILD_ID, 901, "CoolName", "00000000-0000-0000-0000-000000000901",
-        {"fingerprint": banned_fp}, "banned", dt.datetime.now(UTC) + dt.timedelta(days=90),
+        GUILD_ID,
+        901,
+        "CoolName",
+        "00000000-0000-0000-0000-000000000901",
+        {"fingerprint": banned_fp},
+        "banned",
+        dt.datetime.now(UTC) + dt.timedelta(days=90),
     )
     await repo.add_banned_account(GUILD_ID, 901, "CoolName", "", "alt", 555)
 
     raw_token = "blocked-token"
     await issue_token(repo, settings, raw_token, FRESH_ID)
-    csrf = start_verification(client, oauth, repo, settings, raw_token, FRESH_ID, user(FRESH_ID, "c00lname", avatar=None))
+    csrf = start_verification(
+        client, oauth, repo, settings, raw_token, FRESH_ID, user(FRESH_ID, "c00lname", avatar=None)
+    )
     resp = run_check(client, csrf, "192.0.2.44", fp="bad-device")
     assert resp.status_code == 200
     data = resp.json()
@@ -339,7 +378,9 @@ async def test_hard_block_and_appeal_flow(client, settings, repo: FakeRepo, inte
     assert any(a["action"] == "appeal.approved" for a in repo.audit)
 
 
-async def test_link_is_one_time_and_tied_to_account(client, settings, repo: FakeRepo, intel: FakeIntel, oauth: FakeOAuth):
+async def test_link_is_one_time_and_tied_to_account(
+    client, settings, repo: FakeRepo, intel: FakeIntel, oauth: FakeOAuth
+):
     raw_token = "single-use-token"
     await issue_token(repo, settings, raw_token, OLD_ID)
 
@@ -400,7 +441,9 @@ async def test_oauth_state_check(client, oauth: FakeOAuth):
     assert resp2.status_code == 400
 
 
-async def test_check_api_requires_session_csrf_and_limits(client, settings, repo: FakeRepo, intel: FakeIntel, oauth: FakeOAuth):
+async def test_check_api_requires_session_csrf_and_limits(
+    client, settings, repo: FakeRepo, intel: FakeIntel, oauth: FakeOAuth
+):
     # No session at all
     resp = client.post("/api/verify/check", json={"fingerprint": "x", "timezone": "UTC"})
     assert resp.status_code in (401, 403)
@@ -417,7 +460,9 @@ async def test_check_api_requires_session_csrf_and_limits(client, settings, repo
     )
     assert bad.status_code == 403
     # Missing CSRF token
-    missing = client.post("/api/verify/check", json={"fingerprint": "x", "timezone": "UTC"}, headers={"X-Forwarded-For": CLEAN_IP})
+    missing = client.post(
+        "/api/verify/check", json={"fingerprint": "x", "timezone": "UTC"}, headers={"X-Forwarded-For": CLEAN_IP}
+    )
     assert missing.status_code == 403
 
     # Rate limit: 8 check requests per minute per IP (the 2 rejected requests above counted),
@@ -521,13 +566,20 @@ async def test_dashboard_requires_mod_permission_and_csrf(client, settings, repo
         assert no_header.status_code == 403
 
 
-async def test_review_queue_approve_whitelists_hashes(client, settings, repo: FakeRepo, intel: FakeIntel, oauth: FakeOAuth):
+async def test_review_queue_approve_whitelists_hashes(
+    client, settings, repo: FakeRepo, intel: FakeIntel, oauth: FakeOAuth
+):
     await repo.ensure_guild(GUILD_ID, "Test Server")
     shared_ip = "203.0.113.77"
     ip_h, sub_h = ip_hashes(settings.hash_pepper, shared_ip)
     await repo.upsert_hashes(
-        GUILD_ID, 910, "existing", "00000000-0000-0000-0000-000000000910",
-        {"ip": ip_h, "subnet": sub_h}, "verified", dt.datetime.now(UTC) + dt.timedelta(days=90),
+        GUILD_ID,
+        910,
+        "existing",
+        "00000000-0000-0000-0000-000000000910",
+        {"ip": ip_h, "subnet": sub_h},
+        "verified",
+        dt.datetime.now(UTC) + dt.timedelta(days=90),
     )
     uid = OLD_ID + 11
     raw_token = "approve-token"
@@ -553,15 +605,20 @@ async def test_review_queue_approve_whitelists_hashes(client, settings, repo: Fa
     assert [g["discord_id"] for g in grants] == [uid]
 
 
-async def test_alt_with_rotated_ipv6_and_same_device_is_caught(client, settings, repo: FakeRepo, intel: FakeIntel, oauth: FakeOAuth):
+async def test_alt_with_rotated_ipv6_and_same_device_is_caught(
+    client, settings, repo: FakeRepo, intel: FakeIntel, oauth: FakeOAuth
+):
     await repo.ensure_guild(GUILD_ID, "Test Server")
     main_id = OLD_ID + 21
     raw1 = "main-ipv6-token"
     await issue_token(repo, settings, raw1, main_id)
     csrf = start_verification(client, oauth, repo, settings, raw1, main_id, user(main_id, "mainuser"))
     first = run_check(
-        client, csrf, "2001:db8:1:2::10",
-        fp="legacy-fp-main", device_fingerprint="stable-device-main",
+        client,
+        csrf,
+        "2001:db8:1:2::10",
+        fp="legacy-fp-main",
+        device_fingerprint="stable-device-main",
     )
     assert first.json()["status"] == "approved"
 
@@ -573,15 +630,22 @@ async def test_alt_with_rotated_ipv6_and_same_device_is_caught(client, settings,
     client2 = TestClient(client.app)
     csrf2 = start_verification(client2, oauth, repo, settings, raw2, alt_id, user(alt_id, "altuser"))
     second = run_check(
-        client2, csrf2, "2001:db8:1:2::99",
-        fp="legacy-fp-changed", device_fingerprint="stable-device-main",
+        client2,
+        csrf2,
+        "2001:db8:1:2::99",
+        fp="legacy-fp-changed",
+        device_fingerprint="stable-device-main",
     )
     data = second.json()
     assert data["status"] == "review"
     fired = {c["key"] for c in data["checks"]}
     assert {"subnet_match_verified", "fingerprint_match_verified"} <= fired
     # One alt alert event is queued so the bot can ping the configured roles.
-    alerts = [e for e in repo.log_events if e["event_type"] == "security.alt_detected" and e["payload"].get("user_id") == alt_id]
+    alerts = [
+        e
+        for e in repo.log_events
+        if e["event_type"] == "security.alt_detected" and e["payload"].get("user_id") == alt_id
+    ]
     assert len(alerts) == 1
     assert alerts[0]["payload"]["details"]["matches"] == ["shared device", "shared network range"]
     # Both the legacy and the stable device hashes are stored, as hashes only.
@@ -591,7 +655,9 @@ async def test_alt_with_rotated_ipv6_and_same_device_is_caught(client, settings,
     assert "2001:db8:1:2::10" not in blob and "stable-device-main" not in blob
 
 
-async def test_member_does_not_match_own_hashes_on_reverify(client, settings, repo: FakeRepo, intel: FakeIntel, oauth: FakeOAuth):
+async def test_member_does_not_match_own_hashes_on_reverify(
+    client, settings, repo: FakeRepo, intel: FakeIntel, oauth: FakeOAuth
+):
     await repo.ensure_guild(GUILD_ID, "Test Server")
     uid = OLD_ID + 41
     await issue_token(repo, settings, "self-token-1", uid)

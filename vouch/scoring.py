@@ -6,6 +6,7 @@ Pure functions, no I/O. Every signal adds points. The total decides the verdict:
   55+   block
 Clean percentage = 100 - points, clamped to 0..100.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -139,10 +140,23 @@ def merged_weights(overrides: dict[str, Any] | None) -> dict[str, int]:
 # Name similarity
 # --------------------------------------------------------------------------
 
-_LEET = str.maketrans({
-    "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "8": "b",
-    "9": "g", "@": "a", "$": "s", "|": "l", "€": "e", "£": "l",
-})
+_LEET = str.maketrans(
+    {
+        "0": "o",
+        "1": "i",
+        "3": "e",
+        "4": "a",
+        "5": "s",
+        "7": "t",
+        "8": "b",
+        "9": "g",
+        "@": "a",
+        "$": "s",
+        "|": "l",
+        "€": "e",
+        "£": "l",
+    }
+)
 
 
 def normalize_name(name: str) -> str:
@@ -209,11 +223,7 @@ def jaro_winkler(a: str, b: str) -> float:
             transpositions += 1
         k += 1
     transpositions //= 2
-    jaro = (
-        matches / len_a
-        + matches / len_b
-        + (matches - transpositions) / matches
-    ) / 3.0
+    jaro = (matches / len_a + matches / len_b + (matches - transpositions) / matches) / 3.0
     prefix = 0
     for x, y in zip(a[:4], b[:4]):
         if x != y:
@@ -311,13 +321,13 @@ def score_context(
     if ctx.fingerprint_match_pending:
         add(FINGERPRINT_MATCH_PENDING, "device hash matches an account in review")
 
-    score, match_name = 0.0, ""
+    score = 0.0
     for candidate in (ctx.username, ctx.display_name):
         if not candidate:
             continue
-        cand_score, cand_name = best_name_match(candidate, ctx.banned_names, threshold=name_threshold)
+        cand_score, _ = best_name_match(candidate, ctx.banned_names, threshold=name_threshold)
         if cand_score > score:
-            score, match_name = cand_score, cand_name
+            score = cand_score
     if score > 0:
         add(NAME_SIMILARITY_BANNED, f"similarity {score:.2f} to banned name")
 

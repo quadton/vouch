@@ -4,6 +4,7 @@ The comparison is probabilistic. A result never means "confirmed same
 physical device". It measures how much independent, non-standardized signal
 agreement exists between two observations.
 """
+
 from __future__ import annotations
 
 import datetime as dt
@@ -288,11 +289,7 @@ def evaluate_history(
         observed_at = observation.observed_at
         if observed_at is not None and observed_at.tzinfo is None:
             observed_at = observed_at.replace(tzinfo=UTC)
-        age_days = (
-            max(0.0, (current_time - observed_at).total_seconds() / 86400.0)
-            if observed_at is not None
-            else 0.0
-        )
+        age_days = max(0.0, (current_time - observed_at).total_seconds() / 86400.0) if observed_at is not None else 0.0
         if age_days > max_age_days:
             summary.stale += 1
             continue
@@ -305,9 +302,7 @@ def evaluate_history(
         similarity = compare_fingerprints(current, observation, cfg)
         if not similarity.version_compatible or similarity.confidence <= 0:
             continue
-        decay = freshness_decay(
-            observed_at, current_time, half_life_days=half_life_days, max_age_days=max_age_days
-        )
+        decay = freshness_decay(observed_at, current_time, half_life_days=half_life_days, max_age_days=max_age_days)
         if decay <= 0:
             summary.stale += 1
             continue

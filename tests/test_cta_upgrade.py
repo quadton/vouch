@@ -30,7 +30,6 @@ from vouch.bot.bot import (
     vouch_group,
     vouch_help,
     vouch_logging_categories,
-    vouch_logging_test,
     vouch_logs_config,
     vouch_profile_status,
     vouch_security_age,
@@ -43,7 +42,6 @@ from vouch.logging_system import (
     emit_event,
     normalize_log_categories,
 )
-from vouch.scoring import PROHIBITED_CONNECTION_FLAGS
 from vouch.verify_service import USER_MESSAGES
 
 UTC = dt.timezone.utc
@@ -60,7 +58,18 @@ def test_command_hierarchy_is_grouped_and_small():
         if hasattr(child, "commands"):
             groups[child.name] = {c.name for c in child.commands}
     assert {"setup", "panel", "link", "requirements", "stats", "attempts", "test"} <= groups["verification"]
-    assert {"overview", "age", "detection", "events", "blocklist", "block-add", "block-remove", "exempt-list", "exempt-add", "exempt-remove"} <= groups["security"]
+    assert {
+        "overview",
+        "age",
+        "detection",
+        "events",
+        "blocklist",
+        "block-add",
+        "block-remove",
+        "exempt-list",
+        "exempt-add",
+        "exempt-remove",
+    } <= groups["security"]
     assert {"channel", "categories", "retention", "test", "events"} <= groups["logging"]
     assert groups["logs"] == {"config"}
     assert {"view", "set", "reset", "export", "import", "history"} <= groups["config"]
@@ -197,7 +206,7 @@ async def test_vouch_verify_returns_link_only_ephemerally(settings, repo):
     reply = interaction.response.send_message.await_args
     assert reply.kwargs["ephemeral"] is True
     link = next(line for line in reply.kwargs["embed"].description.splitlines() if line.startswith("http"))
-    assert f"/verify/100/" in link
+    assert "/verify/100/" in link
     assert len(repo.tokens) == 1
 
 
@@ -305,8 +314,12 @@ def test_profile_card_renders_png_for_user_and_moderator():
         "ip_asn": "AS999 Secret Host",
         "ip_flags": ["vpn"],
     }
-    user_png = render_profile_card(card, view="user", guild_name="Test Guild", status="approved", member_since="2026-01-01T00:00:00+00:00")
-    mod_png = render_profile_card(card, view="moderator", guild_name="Test Guild", status="approved", member_since="2026-01-01T00:00:00+00:00")
+    user_png = render_profile_card(
+        card, view="user", guild_name="Test Guild", status="approved", member_since="2026-01-01T00:00:00+00:00"
+    )
+    mod_png = render_profile_card(
+        card, view="moderator", guild_name="Test Guild", status="approved", member_since="2026-01-01T00:00:00+00:00"
+    )
     for png in (user_png, mod_png):
         image = Image.open(io.BytesIO(png))
         assert image.format == "PNG"
@@ -331,9 +344,16 @@ async def test_profile_card_file_helper():
 async def test_structured_logging_dedupe_scrubs_and_embed(repo):
     await repo.ensure_guild(100, "Guild")
     ok = await emit_event(
-        repo, 100, "security.vpn_detected",
-        dedupe_key="evt-1", user_id=42, username="tester", decision="rejected",
-        detection="vpn", risk="restricted", summary="Confirmed VPN",
+        repo,
+        100,
+        "security.vpn_detected",
+        dedupe_key="evt-1",
+        user_id=42,
+        username="tester",
+        decision="rejected",
+        detection="vpn",
+        risk="restricted",
+        summary="Confirmed VPN",
         details={"raw_ip": "203.0.113.1", "token": "secret", "fingerprint": "abc", "safe": "yes"},
     )
     assert ok is True
@@ -364,7 +384,9 @@ def test_log_category_controls():
 
 async def test_bot_log_delivery_retry_and_category_filter(settings, repo):
     await repo.ensure_guild(100, "Guild")
-    await repo.update_guild(100, {"log_channel_id": 55, "log_categories": {"verification": True, "security": False, "admin": True}})
+    await repo.update_guild(
+        100, {"log_channel_id": 55, "log_categories": {"verification": True, "security": False, "admin": True}}
+    )
     await emit_event(repo, 100, "security.vpn_detected", dedupe_key="s1", user_id=42, username="u", detection="vpn")
     await emit_event(repo, 100, "verification.completed", dedupe_key="v1", user_id=43, username="v")
     bot = bot_module.VouchBot(settings, repo)
@@ -432,7 +454,9 @@ async def test_logs_config_saves_roles_and_alt_alert_pings_them(settings, repo):
 
     # Alt alert delivery pings the configured roles.
     await repo.update_guild(100, {"security_settings": {"alt_alert_role_ids": [11, 12]}})
-    await emit_event(repo, 100, "security.alt_detected", dedupe_key="alt1", user_id=42, username="alt", decision="held for review")
+    await emit_event(
+        repo, 100, "security.alt_detected", dedupe_key="alt1", user_id=42, username="alt", decision="held for review"
+    )
     bot = bot_module.VouchBot(settings, repo)
 
     sent_channel = MagicMock(spec=discord.TextChannel)
@@ -440,7 +464,9 @@ async def test_logs_config_saves_roles_and_alt_alert_pings_them(settings, repo):
     sent_channel.send = AsyncMock()
     guild_mock = MagicMock()
     guild_mock.get_channel = MagicMock(return_value=sent_channel)
-    guild_mock.get_role = MagicMock(side_effect=lambda rid: SimpleNamespace(id=rid, mention=f"<@&{rid}>") if rid in (11, 12) else None)
+    guild_mock.get_role = MagicMock(
+        side_effect=lambda rid: SimpleNamespace(id=rid, mention=f"<@&{rid}>") if rid in (11, 12) else None
+    )
     bot.get_guild = MagicMock(return_value=guild_mock)
 
     await bot.deliver_log_events()
@@ -492,7 +518,17 @@ async def test_logging_commands_update_settings(settings, repo):
 
 
 def test_card_embed_and_panel_use_cta_branding_and_hide_network_fields():
-    embed = build_card_embed({"username": "tester", "discord_id": 42, "verdict": "block", "clean_pct": 10, "points": 90, "signals": [{"label": "Connection uses a VPN", "points": 25}], "rejection_code": "prohibited_connection"})
+    embed = build_card_embed(
+        {
+            "username": "tester",
+            "discord_id": 42,
+            "verdict": "block",
+            "clean_pct": 10,
+            "points": 90,
+            "signals": [{"label": "Connection uses a VPN", "points": 25}],
+            "rejection_code": "prohibited_connection",
+        }
+    )
     names = [f.name for f in embed.fields]
     assert "IP location" not in names and "IP flags" not in names and "Network" not in names
     assert "Signals" in names
@@ -538,7 +574,12 @@ async def test_post_logs_renders_review_card_and_pings_alt_roles(settings, repo)
     verification = await repo.create_verification(100, 42, "j1z5", "", None, "panel", None, 30)
     await repo.update_verification(
         verification["id"],
-        {"status": "review", "verdict": "review", "card": review_card, "review_reason": "Linked to an existing account"},
+        {
+            "status": "review",
+            "verdict": "review",
+            "card": review_card,
+            "review_reason": "Linked to an existing account",
+        },
     )
     bot = bot_module.VouchBot(settings, repo)
     sent_channel = MagicMock(spec=discord.TextChannel)
@@ -559,7 +600,13 @@ async def test_post_logs_renders_review_card_and_pings_alt_roles(settings, repo)
     embed = kwargs["embed"]
     assert embed.title == "CTA Verification · Verification review: j1z5"
     assert [f.name for f in embed.fields] == [
-        "Discord ID", "Clean", "Account age", "Avatar", "Join", "Signals", "Linked accounts",
+        "Discord ID",
+        "Clean",
+        "Account age",
+        "Avatar",
+        "Join",
+        "Signals",
+        "Linked accounts",
     ]
     signals = next(f.value for f in embed.fields if f.name == "Signals")
     linked = next(f.value for f in embed.fields if f.name == "Linked accounts")
@@ -575,9 +622,13 @@ async def test_post_logs_renders_review_card_and_pings_alt_roles(settings, repo)
     repo.log_events.clear()
     sent_channel.send.reset_mock()
     await emit_event(
-        repo, 100, "verification.completed",
+        repo,
+        100,
+        "verification.completed",
         dedupe_key=f"verification:{verification['id']}:attempt:1:completed",
-        user_id=42, username="j1z5", decision="approved",
+        user_id=42,
+        username="j1z5",
+        decision="approved",
     )
     await bot.deliver_log_events()
     sent_channel.send.assert_not_awaited()

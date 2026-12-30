@@ -1,8 +1,12 @@
 """Provider chain and normalized intelligence service."""
+
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
+
+from ..monitoring.metrics import record_provider_result
 
 from .base import (
     Assessment,
@@ -13,11 +17,8 @@ from .base import (
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
     STATUS_DISABLED,
-    STATUS_INVALID_INPUT,
-    STATUS_OK,
     STATUS_UNAVAILABLE,
     STATUS_UNSUPPORTED,
-    utc_now,
 )
 from .classify import assessment_summary, classify_results
 from .ip2proxy import IP2ProxyProvider
@@ -78,7 +79,9 @@ class IntelService:
             circuit_reset_seconds=circuit_reset_seconds,
         )
         providers: list[IPProvider] = [
-            LocalProvider(enable_free_geo=enable_free_geo, timeout=min(3.0, provider_timeout), cache_dir=intel_cache_dir or None)
+            LocalProvider(
+                enable_free_geo=enable_free_geo, timeout=min(3.0, provider_timeout), cache_dir=intel_cache_dir or None
+            )
         ]
         if ipqs_api_key:
             providers.append(
@@ -102,6 +105,9 @@ class IntelService:
         )
 
     async def _provider_result(self, provider: IPProvider, ip: str, context: dict[str, Any]) -> ProviderResult:
+        provider_name = str(getattr(provider, "name", "provider") or "provider")
+        started = time.perf_counter()
+        result: ProviderResult | None = None
         try:
             lookup_result = getattr(provider, "lookup_result", None)
             if lookup_result is not None:
@@ -117,17 +123,24 @@ class IntelService:
             if isinstance(result, ProviderResult):
                 if not result.dataset_family:
                     result.dataset_family = getattr(provider, "dataset_family", "") or result.provider
+                record_provider_result(
+                    result.provider or provider_name,
+                    status=result.status,
+                    duration=time.perf_counter() - started,
+                )
                 return result
+            record_provider_result(provider_name, status=STATUS_UNAVAILABLE, duration=time.perf_counter() - started)
             return ProviderResult(
-                provider=getattr(provider, "name", "provider"),
-                dataset_family=getattr(provider, "dataset_family", "") or getattr(provider, "name", "provider"),
+                provider=provider_name,
+                dataset_family=getattr(provider, "dataset_family", "") or provider_name,
                 status=STATUS_UNAVAILABLE,
                 error="provider returned no normalized result",
             )
         except Exception as exc:
+            record_provider_result(provider_name, status=STATUS_UNAVAILABLE, duration=time.perf_counter() - started)
             return ProviderResult(
-                provider=getattr(provider, "name", "provider"),
-                dataset_family=getattr(provider, "dataset_family", "") or getattr(provider, "name", "provider"),
+                provider=provider_name,
+                dataset_family=getattr(provider, "dataset_family", "") or provider_name,
                 status=STATUS_UNAVAILABLE,
                 error=type(exc).__name__,
             )
@@ -153,9 +166,7 @@ class IntelService:
                     notes=["non-public address"],
                 )
         ctx = dict(context or {})
-        results = await asyncio.gather(
-            *(self._provider_result(provider, canonical, ctx) for provider in providers)
-        )
+        results = await asyncio.gather(*(self._provider_result(provider, canonical, ctx) for provider in providers))
         assessment = classify_results(
             list(results),
             confirmed_min_confidence=self.confirmed_min_confidence,
@@ -171,27 +182,17 @@ class IntelService:
             privacy_results = [
                 result
                 for provider, result in zip(providers, results)
-                if not isinstance(provider, LocalProvider)
-                and bool(getattr(provider, "supports_privacy", True))
+                if not isinstance(provider, LocalProvider) and bool(getattr(provider, "supports_privacy", True))
             ]
             if not privacy_results:
                 assessment.local_only = True
-                assessment.notes.append(
-                    "no privacy-capable provider configured; local datasets only"
-                )
-            elif all(
-                result.status in (STATUS_UNSUPPORTED, STATUS_DISABLED)
-                for result in privacy_results
-            ):
+                assessment.notes.append("no privacy-capable provider configured; local datasets only")
+            elif all(result.status in (STATUS_UNSUPPORTED, STATUS_DISABLED) for result in privacy_results):
                 assessment.local_only = True
-                assessment.notes.append(
-                    "configured privacy provider plan has no privacy fields; local datasets only"
-                )
+                assessment.notes.append("configured privacy provider plan has no privacy fields; local datasets only")
         return assessment
 
-    async def lookup(
-        self, ip: str, *, context: dict[str, Any] | None = None
-    ) -> IPInfo:
+    async def lookup(self, ip: str, *, context: dict[str, Any] | None = None) -> IPInfo:
         """Backward-compatible coarse lookup. Used by older callers.
 
         New verification code uses ``assess`` so failures remain explicit.

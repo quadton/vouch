@@ -6,21 +6,50 @@ requires-python = ">=3.12"
 dependencies = [
     "discord.py==2.4.0",
     "audioop-lts==0.3.1; python_version >= '3.13'",
-    "fastapi==0.115.6",
+    "fastapi==0.170.3",
     "uvicorn[standard]==0.32.1",
-    "jinja2==3.1.4",
+    "jinja2==3.1.6",
     "asyncpg==0.30.0",
     "httpx==0.28.1",
-    "python-multipart==0.0.19",
-    "python-dotenv==1.0.1",
-    "pillow==11.0.0",
+    "python-multipart==0.0.31",
+    "python-dotenv==1.2.2",
+    "pillow==13.0.0",
+    "structlog==26.1.0",
+    "prometheus-client==0.27.0",
+    "sentry-sdk==3.1.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest==8.3.4",
-    "pytest-asyncio==0.24.0",
+    "pytest==9.0.3",
+    "pytest-asyncio==1.5.0",
+    "ruff==0.8.6",
+    "bandit==1.8.2",
+    "pip-audit==2.10.1",
+    "mypy==1.11.2",
 ]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.format]
+# preserve existing card and logging formatting modules unchanged
+exclude = ["vouch/card.py", "vouch/logging_system.py"]
+
+[tool.ruff.lint.per-file-ignores]
+# dotenv must load before settings/module imports at bot startup
+"vouch/bot/bot.py" = ["E402"]
+# preserve existing card rendering module unchanged
+"vouch/card.py" = ["F841"]
+"scripts/*.py" = ["E402"]
+
+[tool.mypy]
+ignore_missing_imports = true
+follow_imports = "skip"
+check_untyped_defs = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

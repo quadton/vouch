@@ -10,7 +10,6 @@ from vouch.intel.base import (
     CLASS_CONFIRMED_TOR,
     CLASS_CONFIRMED_VPN,
     CLASS_HOSTING,
-    CLASS_MOBILE,
     CLASS_RESIDENTIAL_PROXY_SUSPICION,
     STATE_CONFIRMED_CLEAN,
     STATE_CONFIRMED_PROHIBITED,
@@ -26,7 +25,7 @@ from vouch.intel.base import (
     ProviderResult,
 )
 from vouch.intel.classify import classify_results
-from vouch.intel.ip2proxy import IP2ProxyProvider, parse_ip2proxy_response
+from vouch.intel.ip2proxy import parse_ip2proxy_response
 from vouch.intel.ipinfo import IPinfoProvider, parse_ipinfo_response
 from vouch.intel.ipqs import IPQSProvider, parse_ipqs_response
 from vouch.intel.local import LocalProvider
@@ -53,13 +52,26 @@ def client_for(handler) -> httpx.AsyncClient:
 
 
 async def test_ipqs_response_parsing_confirmed_flags_and_missing_fields():
-    vpn = parse_ipqs_response({
-        "success": True, "vpn": True, "active_vpn": True, "proxy": False, "tor": False,
-        "fraud_score": 92, "recent_abuse": True, "bot_status": False,
-        "ASN": 64500, "organization": "Example", "ISP": "Example ISP",
-        "country_code": "us", "city": "Ashburn", "timezone": "America/New_York",
-        "connection_type": "Hosting", "mobile": False,
-    })
+    vpn = parse_ipqs_response(
+        {
+            "success": True,
+            "vpn": True,
+            "active_vpn": True,
+            "proxy": False,
+            "tor": False,
+            "fraud_score": 92,
+            "recent_abuse": True,
+            "bot_status": False,
+            "ASN": 64500,
+            "organization": "Example",
+            "ISP": "Example ISP",
+            "country_code": "us",
+            "city": "Ashburn",
+            "timezone": "America/New_York",
+            "connection_type": "Hosting",
+            "mobile": False,
+        }
+    )
     assert vpn.status == STATUS_OK and vpn.vpn is True and vpn.proxy is False and vpn.tor is False
     assert vpn.asn == "AS64500" and vpn.country == "US" and vpn.hosting is True
     assert [e.category for e in vpn.evidence if e.category == CLASS_CONFIRMED_VPN] == [CLASS_CONFIRMED_VPN]
@@ -79,7 +91,17 @@ async def test_ipqs_response_parsing_confirmed_flags_and_missing_fields():
     assert missing.privacy_available is False
 
     # High fraud score alone is not a VPN confirmation, only weak behavioral evidence.
-    risky = parse_ipqs_response({"success": True, "vpn": False, "proxy": False, "tor": False, "fraud_score": 99, "recent_abuse": True, "bot_status": True})
+    risky = parse_ipqs_response(
+        {
+            "success": True,
+            "vpn": False,
+            "proxy": False,
+            "tor": False,
+            "fraud_score": 99,
+            "recent_abuse": True,
+            "bot_status": True,
+        }
+    )
     assert risky.vpn is False and risky.proxy is False and risky.tor is False
     assert CLASS_CONFIRMED_VPN not in {e.category for e in risky.evidence}
     assert classify_results([risky]).state == STATE_SUSPICIOUS
@@ -95,7 +117,9 @@ async def test_ipqs_http_contract_headers_strictness_public_points_and_errors():
         seen.append(request)
         return httpx.Response(200, json={"success": True, "vpn": True, "proxy": False, "tor": False, "fraud_score": 10})
 
-    provider = IPQSProvider("secret-key", strictness=0, allow_public_access_points=False, retry=RetrySettings(retries=0, cache_ttl=0))
+    provider = IPQSProvider(
+        "secret-key", strictness=0, allow_public_access_points=False, retry=RetrySettings(retries=0, cache_ttl=0)
+    )
     provider._client = client_for(handler)
     result = await provider.lookup_result("8.8.8.8", {"user_agent": "Browser/1.0", "accept_language": "en-US,en"})
     assert result.status == STATUS_OK and result.vpn is True
@@ -135,7 +159,17 @@ async def test_provider_timeout_outage_circuit_and_bounded_retries():
         attempts["n"] += 1
         raise httpx.ReadTimeout("slow", request=request)
 
-    provider = IPQSProvider("k", retry=RetrySettings(timeout=0.1, retries=1, backoff_base=0.001, backoff_max=0.002, circuit_failure_threshold=2, circuit_reset_seconds=60))
+    provider = IPQSProvider(
+        "k",
+        retry=RetrySettings(
+            timeout=0.1,
+            retries=1,
+            backoff_base=0.001,
+            backoff_max=0.002,
+            circuit_failure_threshold=2,
+            circuit_reset_seconds=60,
+        ),
+    )
     provider._client = client_for(handler)
     first = await provider.lookup_result("8.8.8.8", {})
     assert first.status == STATUS_TIMEOUT
@@ -155,19 +189,33 @@ async def test_provider_timeout_outage_circuit_and_bounded_retries():
 
 
 async def test_ipinfo_requires_privacy_subscription_and_parses_fields():
-    full = parse_ipinfo_response({
-        "ip": "8.8.8.8", "country": "US", "city": "Mountain View", "timezone": "America/Los_Angeles",
-        "org": "AS15169 Google LLC",
-        "asn": {"asn": "AS15169", "name": "Google LLC", "type": "hosting"},
-        "company": {"name": "Google LLC", "type": "hosting"},
-        "privacy": {"vpn": True, "proxy": False, "tor": False, "hosting": True, "residential_proxy": False, "anycast": True},
-    })
+    full = parse_ipinfo_response(
+        {
+            "ip": "8.8.8.8",
+            "country": "US",
+            "city": "Mountain View",
+            "timezone": "America/Los_Angeles",
+            "org": "AS15169 Google LLC",
+            "asn": {"asn": "AS15169", "name": "Google LLC", "type": "hosting"},
+            "company": {"name": "Google LLC", "type": "hosting"},
+            "privacy": {
+                "vpn": True,
+                "proxy": False,
+                "tor": False,
+                "hosting": True,
+                "residential_proxy": False,
+                "anycast": True,
+            },
+        }
+    )
     assert full.status == STATUS_OK and full.vpn is True and full.hosting is True
     assert full.asn == "AS15169" and full.anycast is True and full.privacy_available is True
     assert CLASS_CONFIRMED_VPN in {e.category for e in full.evidence}
     assert CLASS_HOSTING in {e.category for e in full.evidence}
 
-    residential = parse_ipinfo_response({"privacy": {"vpn": False, "proxy": False, "tor": False, "residential_proxy": True}})
+    residential = parse_ipinfo_response(
+        {"privacy": {"vpn": False, "proxy": False, "tor": False, "residential_proxy": True}}
+    )
     assert CLASS_CONFIRMED_PROXY in {e.category for e in residential.evidence}
     assert CLASS_RESIDENTIAL_PROXY_SUSPICION in {e.category for e in residential.evidence}
 
@@ -185,7 +233,13 @@ async def test_ipinfo_http_provider_contract():
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        return httpx.Response(200, json={"privacy": {"vpn": False, "proxy": False, "tor": False, "hosting": False}, "asn": {"asn": "AS13335", "name": "Cloudflare", "type": "hosting"}})
+        return httpx.Response(
+            200,
+            json={
+                "privacy": {"vpn": False, "proxy": False, "tor": False, "hosting": False},
+                "asn": {"asn": "AS13335", "name": "Cloudflare", "type": "hosting"},
+            },
+        )
 
     provider = IPinfoProvider("token123", retry=RetrySettings(retries=0, cache_ttl=0))
     provider._client = client_for(handler)
@@ -219,11 +273,30 @@ async def test_maxmind_provider_parses_anonymizer_traits_and_never_hosting_as_vp
     assert parsed.asn == "AS64500" and parsed.country == "DE" and parsed.timezone == "Europe/Berlin"
     assert parsed.confidence == pytest.approx(0.95)
 
-    hosting_only = parse_maxmind_insights({"traits": {"is_anonymous_vpn": False, "is_hosting_provider": True, "is_public_proxy": False, "is_residential_proxy": False, "is_tor_exit_node": False}})
+    hosting_only = parse_maxmind_insights(
+        {
+            "traits": {
+                "is_anonymous_vpn": False,
+                "is_hosting_provider": True,
+                "is_public_proxy": False,
+                "is_residential_proxy": False,
+                "is_tor_exit_node": False,
+            }
+        }
+    )
     assert hosting_only.vpn is False and CLASS_HOSTING in {e.category for e in hosting_only.evidence}
     assert not classify_results([hosting_only]).confirmed_prohibited
 
-    residential = parse_maxmind_insights({"traits": {"is_residential_proxy": True, "is_anonymous_vpn": False, "is_public_proxy": False, "is_tor_exit_node": False}})
+    residential = parse_maxmind_insights(
+        {
+            "traits": {
+                "is_residential_proxy": True,
+                "is_anonymous_vpn": False,
+                "is_public_proxy": False,
+                "is_tor_exit_node": False,
+            }
+        }
+    )
     assert CLASS_RESIDENTIAL_PROXY_SUSPICION in {e.category for e in residential.evidence}
 
     tor = parse_maxmind_insights({"traits": {"is_tor_exit_node": True}})
@@ -235,7 +308,18 @@ async def test_maxmind_http_provider_uses_fixed_endpoint_and_basic_auth():
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        return httpx.Response(200, json={"traits": {"is_anonymous_vpn": True, "is_hosting_provider": False, "is_public_proxy": False, "is_residential_proxy": False, "is_tor_exit_node": False}})
+        return httpx.Response(
+            200,
+            json={
+                "traits": {
+                    "is_anonymous_vpn": True,
+                    "is_hosting_provider": False,
+                    "is_public_proxy": False,
+                    "is_residential_proxy": False,
+                    "is_tor_exit_node": False,
+                }
+            },
+        )
 
     provider = MaxMindProvider("acc123", "lic456", retry=RetrySettings(retries=0, cache_ttl=0))
     provider._client = client_for(handler)
@@ -248,7 +332,9 @@ async def test_maxmind_http_provider_uses_fixed_endpoint_and_basic_auth():
 
 
 def test_ip2proxy_parsing_types_and_hosting_not_vpn():
-    vpn = parse_ip2proxy_response({"response": "200", "proxy_type": "VPN", "country_code": "US", "asn": "64500", "as_name": "Example"})
+    vpn = parse_ip2proxy_response(
+        {"response": "200", "proxy_type": "VPN", "country_code": "US", "asn": "64500", "as_name": "Example"}
+    )
     assert vpn.status == STATUS_OK and vpn.vpn is True and vpn.asn == "AS64500"
     tor = parse_ip2proxy_response({"proxy_type": "TOR"})
     assert CLASS_CONFIRMED_TOR in {e.category for e in tor.evidence}
@@ -268,7 +354,16 @@ async def test_intel_service_runs_providers_concurrently_and_preserves_failures(
 
         def lookup_result(self, ip, context=None):
             async def _r():
-                return ProviderResult(provider="good", dataset_family="good", status=STATUS_OK, vpn=False, proxy=False, tor=False, privacy_available=True, country="US")
+                return ProviderResult(
+                    provider="good",
+                    dataset_family="good",
+                    status=STATUS_OK,
+                    vpn=False,
+                    proxy=False,
+                    tor=False,
+                    privacy_available=True,
+                    country="US",
+                )
 
             return _r()
 
@@ -283,12 +378,26 @@ async def test_intel_service_runs_providers_concurrently_and_preserves_failures(
         dataset_family = "bad"
 
         async def lookup_result(self, ip, context=None):
-            return ProviderResult(provider="bad", dataset_family="bad", status=STATUS_TIMEOUT, error="timeout", privacy_available=True)
+            return ProviderResult(
+                provider="bad", dataset_family="bad", status=STATUS_TIMEOUT, error="timeout", privacy_available=True
+            )
 
         async def close(self):
             return None
 
-    good = classify_results([ProviderResult(provider="good", dataset_family="good", status=STATUS_OK, vpn=False, proxy=False, tor=False, privacy_available=True)])
+    good = classify_results(
+        [
+            ProviderResult(
+                provider="good",
+                dataset_family="good",
+                status=STATUS_OK,
+                vpn=False,
+                proxy=False,
+                tor=False,
+                privacy_available=True,
+            )
+        ]
+    )
     assert good.state == STATE_CONFIRMED_CLEAN
 
     service = IntelService([GoodProvider(), BadProvider()])
@@ -307,7 +416,15 @@ async def test_unknown_and_unavailable_states_are_not_clean():
     timeout = ProviderResult(provider="ipqs", dataset_family="ipqs", status=STATUS_TIMEOUT, privacy_available=True)
     assert classify_results([timeout]).state == STATE_UNAVAILABLE
     # Missing fields from a usable provider are unknown, not clean.
-    partial = ProviderResult(provider="ipqs", dataset_family="ipqs", status=STATUS_OK, vpn=None, proxy=None, tor=None, privacy_available=False)
+    partial = ProviderResult(
+        provider="ipqs",
+        dataset_family="ipqs",
+        status=STATUS_OK,
+        vpn=None,
+        proxy=None,
+        tor=None,
+        privacy_available=False,
+    )
     assert classify_results([partial]).state == STATE_UNKNOWN
     # An explicit clean requires all three prohibited fields to be False.
     missing_tor = parse_ipqs_response({"success": True, "vpn": False, "proxy": False})
@@ -316,12 +433,18 @@ async def test_unknown_and_unavailable_states_are_not_clean():
 
 
 async def test_low_confidence_explicit_vpn_is_suspicious_review_not_rejection():
-    low = parse_maxmind_insights({
-        "traits": {
-            "is_anonymous_vpn": True, "is_hosting_provider": False, "is_public_proxy": False,
-            "is_residential_proxy": False, "is_tor_exit_node": False, "anonymizer_confidence": 50,
+    low = parse_maxmind_insights(
+        {
+            "traits": {
+                "is_anonymous_vpn": True,
+                "is_hosting_provider": False,
+                "is_public_proxy": False,
+                "is_residential_proxy": False,
+                "is_tor_exit_node": False,
+                "anonymizer_confidence": 50,
+            }
         }
-    })
+    )
     assert low.privacy_available is True
     assessment = classify_results([low])
     assert assessment.state == STATE_SUSPICIOUS
@@ -333,19 +456,34 @@ async def test_low_confidence_explicit_vpn_is_suspicious_review_not_rejection():
     raised = classify_results([low], confirmed_min_confidence=0.4, probable_min_confidence=0.2)
     assert raised.state == STATE_CONFIRMED_PROHIBITED
     asn_only = ProviderResult(
-        provider="x", dataset_family="x", status=STATUS_OK, connection_type="hosting",
-        asn_org="Example Hosting", privacy_available=False,
+        provider="x",
+        dataset_family="x",
+        status=STATUS_OK,
+        connection_type="hosting",
+        asn_org="Example Hosting",
+        privacy_available=False,
     )
-    assert not classify_results([asn_only], confirmed_min_confidence=0.0, probable_min_confidence=0.0).confirmed_prohibited
+    assert not classify_results(
+        [asn_only], confirmed_min_confidence=0.0, probable_min_confidence=0.0
+    ).confirmed_prohibited
 
 
 async def test_free_ip_api_is_context_only_never_clean_or_confirmed_proxy():
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={
-            "status": "success", "countryCode": "US", "city": "Somewhere",
-            "as": "AS64500 Example ISP", "isp": "Example ISP", "timezone": "America/New_York",
-            "proxy": True, "hosting": False, "mobile": False,
-        })
+        return httpx.Response(
+            200,
+            json={
+                "status": "success",
+                "countryCode": "US",
+                "city": "Somewhere",
+                "as": "AS64500 Example ISP",
+                "isp": "Example ISP",
+                "timezone": "America/New_York",
+                "proxy": True,
+                "hosting": False,
+                "mobile": False,
+            },
+        )
 
     provider = LocalProvider(enable_free_geo=True, timeout=0.2)
     provider._client = client_for(handler)
@@ -356,11 +494,20 @@ async def test_free_ip_api_is_context_only_never_clean_or_confirmed_proxy():
     assert not assessment.confirmed_prohibited
 
     def clean_handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={
-            "status": "success", "countryCode": "US", "city": "Somewhere",
-            "as": "AS64500 Example ISP", "isp": "Example ISP", "timezone": "America/New_York",
-            "proxy": False, "hosting": False, "mobile": False,
-        })
+        return httpx.Response(
+            200,
+            json={
+                "status": "success",
+                "countryCode": "US",
+                "city": "Somewhere",
+                "as": "AS64500 Example ISP",
+                "isp": "Example ISP",
+                "timezone": "America/New_York",
+                "proxy": False,
+                "hosting": False,
+                "mobile": False,
+            },
+        )
 
     provider._client = client_for(clean_handler)
     clean = await provider.lookup_result("1.2.3.5", {})
@@ -374,10 +521,17 @@ async def test_ip2proxy_clean_and_missing_fields():
     assert clean.vpn is False and clean.proxy is False and clean.tor is False
     assert classify_results([clean]).state == STATE_CONFIRMED_CLEAN
     # Official Web API camelCase aliases are accepted too.
-    camel = parse_ip2proxy_response({
-        "response": "200", "proxyType": "VPN", "countryCode": "us", "regionName": "Virginia",
-        "cityName": "Ashburn", "asn": "14618", "asName": "Amazon",
-    })
+    camel = parse_ip2proxy_response(
+        {
+            "response": "200",
+            "proxyType": "VPN",
+            "countryCode": "us",
+            "regionName": "Virginia",
+            "cityName": "Ashburn",
+            "asn": "14618",
+            "asName": "Amazon",
+        }
+    )
     assert camel.status == STATUS_OK and camel.vpn is True and camel.country == "US"
     assert camel.city == "Ashburn" and camel.asn == "AS14618" and camel.asn_org == "Amazon"
     missing = parse_ip2proxy_response({"response": "200"})
@@ -386,8 +540,24 @@ async def test_ip2proxy_clean_and_missing_fields():
 
 
 def test_conflicting_providers_disagreement_and_independence():
-    vpn_a = ProviderResult(provider="ipqs", dataset_family="ipqs", status=STATUS_OK, vpn=True, proxy=False, tor=False, privacy_available=True)
-    vpn_b = ProviderResult(provider="ipinfo", dataset_family="ipinfo", status=STATUS_OK, vpn=False, proxy=False, tor=False, privacy_available=True)
+    vpn_a = ProviderResult(
+        provider="ipqs",
+        dataset_family="ipqs",
+        status=STATUS_OK,
+        vpn=True,
+        proxy=False,
+        tor=False,
+        privacy_available=True,
+    )
+    vpn_b = ProviderResult(
+        provider="ipinfo",
+        dataset_family="ipinfo",
+        status=STATUS_OK,
+        vpn=False,
+        proxy=False,
+        tor=False,
+        privacy_available=True,
+    )
     assessment = classify_results([vpn_a, vpn_b])
     assert assessment.state == STATE_CONFIRMED_PROHIBITED
     assert assessment.provider_disagreement is True
@@ -396,16 +566,24 @@ def test_conflicting_providers_disagreement_and_independence():
     assert vpn_evidence and vpn_evidence[0].corroborated is False
 
     # Two endpoints on the same dataset family do not corroborate each other.
-    same_a = ProviderResult(provider="ipqs-a", dataset_family="ipqs", status=STATUS_OK, vpn=True, privacy_available=True)
-    same_b = ProviderResult(provider="ipqs-b", dataset_family="ipqs", status=STATUS_OK, vpn=True, privacy_available=True)
+    same_a = ProviderResult(
+        provider="ipqs-a", dataset_family="ipqs", status=STATUS_OK, vpn=True, privacy_available=True
+    )
+    same_b = ProviderResult(
+        provider="ipqs-b", dataset_family="ipqs", status=STATUS_OK, vpn=True, privacy_available=True
+    )
     same = classify_results([same_a, same_b])
     assert [e for e in same.evidence if e.category == CLASS_CONFIRMED_VPN][0].corroborated is False
 
     # Different dataset families reporting the same category corroborate.
-    other = ProviderResult(provider="maxmind", dataset_family="maxmind", status=STATUS_OK, vpn=True, privacy_available=True)
+    other = ProviderResult(
+        provider="maxmind", dataset_family="maxmind", status=STATUS_OK, vpn=True, privacy_available=True
+    )
     distinct = classify_results([vpn_a, other])
     assert all(e.corroborated for e in distinct.evidence if e.category == CLASS_CONFIRMED_VPN)
 
     # Zero risk score does not cancel a confirmed VPN.
-    zero = ProviderResult(provider="ipqs", dataset_family="ipqs", status=STATUS_OK, vpn=True, risk_score=0.0, privacy_available=True)
+    zero = ProviderResult(
+        provider="ipqs", dataset_family="ipqs", status=STATUS_OK, vpn=True, risk_score=0.0, privacy_available=True
+    )
     assert classify_results([zero]).state == STATE_CONFIRMED_PROHIBITED

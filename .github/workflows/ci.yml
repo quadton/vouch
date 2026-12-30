@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Lint, types, security and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt ruff==0.8.6 bandit==1.8.2 pip-audit==2.10.1 mypy==1.11.2
+      - name: Ruff lint
+        run: ruff check vouch tests
+      - name: Ruff format check
+        run: ruff format --check vouch tests
+      - name: Type check new monitoring and Cloudflare modules
+        run: mypy vouch/monitoring vouch/cloudflare vouch/anti_alt/retrieval.py vouch/anti_alt/evaluation.py
+      - name: Bandit security scan (medium and higher)
+        run: bandit -q -ll -r vouch -x vouch/web/static
+      - name: Dependency audit
+        # GHSA-rr9w-vmjp-9cg9 affects Pillow ImageMath divide/modulo on crafted
+        # TIFF images. Vouch only opens Discord avatar bytes and never uses
+        # ImageMath; the risk is accepted and documented in SECURITY.md.
+        run: pip-audit -r requirements.txt --ignore-vuln GHSA-rr9w-vmjp-9cg9
+      - name: Compile check
+        run: python -m compileall -q vouch tests scripts
+
+  tests:
+    name: Test suite
+    runs-on: ubuntu-latest
+    needs: quality
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Run tests
+        run: pytest -q
+
+  migrations:
+    name: Database migration validation
+    runs-on: ubuntu-latest
+    needs: quality
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: vouch_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d vouch_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/vouch_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Validate migrations preserve existing data
+        run: python scripts/validate_migrations.py

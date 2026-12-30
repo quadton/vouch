@@ -20,6 +20,7 @@ factor when the value is standardized. The weights are calibrated so that:
 * Contradictory stable signals subtract points; mutable signals (browser or
   OS version, language, timezone, orientation) do not contradict on change.
 """
+
 from __future__ import annotations
 
 import datetime as dt
@@ -208,99 +209,244 @@ _COMMON_RENDERERS = frozenset(
 SIGNAL_SPECS: dict[str, SignalSpec] = {
     # Browser characteristics: spoofable, update-prone and shared by model.
     "browser_family": SignalSpec(
-        "browser_family", CATEGORY_BROWSER, 10.0, 0.50, RELIABILITY_MEDIUM, "browser_identity",
-        mutable=True, common_default=True, common_values=_COMMON_BROWSER,
+        "browser_family",
+        CATEGORY_BROWSER,
+        10.0,
+        0.50,
+        RELIABILITY_MEDIUM,
+        "browser_identity",
+        mutable=True,
+        common_default=True,
+        common_values=_COMMON_BROWSER,
     ),
     "browser_major": SignalSpec(
-        "browser_major", CATEGORY_BROWSER, 6.0, 0.20, RELIABILITY_LOW, "browser_identity",
-        mutable=True, common_default=True,
+        "browser_major",
+        CATEGORY_BROWSER,
+        6.0,
+        0.20,
+        RELIABILITY_LOW,
+        "browser_identity",
+        mutable=True,
+        common_default=True,
     ),
     "os_family": SignalSpec(
-        "os_family", CATEGORY_BROWSER, 10.0, 0.50, RELIABILITY_MEDIUM, "browser_identity",
-        mutable=True, common_default=True, common_values=_COMMON_OS,
+        "os_family",
+        CATEGORY_BROWSER,
+        10.0,
+        0.50,
+        RELIABILITY_MEDIUM,
+        "browser_identity",
+        mutable=True,
+        common_default=True,
+        common_values=_COMMON_OS,
     ),
     "os_major": SignalSpec(
-        "os_major", CATEGORY_BROWSER, 6.0, 0.20, RELIABILITY_LOW, "browser_identity",
-        mutable=True, common_default=True,
+        "os_major",
+        CATEGORY_BROWSER,
+        6.0,
+        0.20,
+        RELIABILITY_LOW,
+        "browser_identity",
+        mutable=True,
+        common_default=True,
     ),
     "platform": SignalSpec(
-        "platform", CATEGORY_BROWSER, 8.0, 0.35, RELIABILITY_MEDIUM, "platform",
-        mutable=True, common_default=True, common_values=_COMMON_PLATFORMS,
+        "platform",
+        CATEGORY_BROWSER,
+        8.0,
+        0.35,
+        RELIABILITY_MEDIUM,
+        "platform",
+        mutable=True,
+        common_default=True,
+        common_values=_COMMON_PLATFORMS,
         contradiction_penalty=10.0,
     ),
     "languages": SignalSpec(
-        "languages", CATEGORY_BROWSER, 6.0, 0.30, RELIABILITY_LOW, "locale",
-        mutable=True, common_values=_COMMON_LANGUAGES,
+        "languages",
+        CATEGORY_BROWSER,
+        6.0,
+        0.30,
+        RELIABILITY_LOW,
+        "locale",
+        mutable=True,
+        common_values=_COMMON_LANGUAGES,
     ),
     "timezone": SignalSpec(
-        "timezone", CATEGORY_BROWSER, 6.0, 0.35, RELIABILITY_LOW, "locale",
-        mutable=True, common_values=_COMMON_TIMEZONES,
+        "timezone",
+        CATEGORY_BROWSER,
+        6.0,
+        0.35,
+        RELIABILITY_LOW,
+        "locale",
+        mutable=True,
+        common_values=_COMMON_TIMEZONES,
     ),
     # Device characteristics. Common/screen values are heavily reduced.
     "screen_profile": SignalSpec(
-        "screen_profile", CATEGORY_DEVICE, 18.0, 0.55, RELIABILITY_MEDIUM, "screen",
-        mutable=True, common_values=_COMMON_SCREENS, contradiction_penalty=5.0,
+        "screen_profile",
+        CATEGORY_DEVICE,
+        18.0,
+        0.55,
+        RELIABILITY_MEDIUM,
+        "screen",
+        mutable=True,
+        common_values=_COMMON_SCREENS,
+        contradiction_penalty=5.0,
     ),
     "pixel_ratio": SignalSpec(
-        "pixel_ratio", CATEGORY_DEVICE, 8.0, 0.45, RELIABILITY_LOW, "screen",
-        mutable=True, common_values=_COMMON_PIXEL_RATIOS, contradiction_penalty=2.0,
+        "pixel_ratio",
+        CATEGORY_DEVICE,
+        8.0,
+        0.45,
+        RELIABILITY_LOW,
+        "screen",
+        mutable=True,
+        common_values=_COMMON_PIXEL_RATIOS,
+        contradiction_penalty=2.0,
     ),
     "color_depth": SignalSpec(
-        "color_depth", CATEGORY_DEVICE, 4.0, 0.20, RELIABILITY_VERY_LOW, "screen",
-        mutable=False, common_default=True, common_values=_COMMON_COLOR_DEPTHS,
+        "color_depth",
+        CATEGORY_DEVICE,
+        4.0,
+        0.20,
+        RELIABILITY_VERY_LOW,
+        "screen",
+        mutable=False,
+        common_default=True,
+        common_values=_COMMON_COLOR_DEPTHS,
     ),
     "hardware_concurrency": SignalSpec(
-        "hardware_concurrency", CATEGORY_DEVICE, 10.0, 0.35, RELIABILITY_LOW, "hardware",
-        mutable=False, common_values=_COMMON_HARDWARE, contradiction_penalty=3.0,
+        "hardware_concurrency",
+        CATEGORY_DEVICE,
+        10.0,
+        0.35,
+        RELIABILITY_LOW,
+        "hardware",
+        mutable=False,
+        common_values=_COMMON_HARDWARE,
+        contradiction_penalty=3.0,
     ),
     "device_memory": SignalSpec(
-        "device_memory", CATEGORY_DEVICE, 10.0, 0.35, RELIABILITY_LOW, "hardware",
-        mutable=False, common_values=_COMMON_MEMORY, contradiction_penalty=3.0,
+        "device_memory",
+        CATEGORY_DEVICE,
+        10.0,
+        0.35,
+        RELIABILITY_LOW,
+        "hardware",
+        mutable=False,
+        common_values=_COMMON_MEMORY,
+        contradiction_penalty=3.0,
     ),
     "max_touch_points": SignalSpec(
-        "max_touch_points", CATEGORY_DEVICE, 8.0, 0.35, RELIABILITY_LOW, "touch",
-        mutable=False, common_values=_COMMON_TOUCH, contradiction_penalty=4.0,
+        "max_touch_points",
+        CATEGORY_DEVICE,
+        8.0,
+        0.35,
+        RELIABILITY_LOW,
+        "touch",
+        mutable=False,
+        common_values=_COMMON_TOUCH,
+        contradiction_penalty=4.0,
     ),
     "device_class": SignalSpec(
-        "device_class", CATEGORY_DEVICE, 16.0, 0.70, RELIABILITY_MEDIUM, "device_family",
-        mutable=False, common_default=True, common_values=_COMMON_DEVICE_CLASSES,
+        "device_class",
+        CATEGORY_DEVICE,
+        16.0,
+        0.70,
+        RELIABILITY_MEDIUM,
+        "device_family",
+        mutable=False,
+        common_default=True,
+        common_values=_COMMON_DEVICE_CLASSES,
         contradiction_penalty=25.0,
     ),
     "orientation": SignalSpec(
-        "orientation", CATEGORY_DEVICE, 4.0, 0.15, RELIABILITY_VERY_LOW, "orientation",
-        mutable=True, common_default=True, common_values=_COMMON_ORIENTATION,
+        "orientation",
+        CATEGORY_DEVICE,
+        4.0,
+        0.15,
+        RELIABILITY_VERY_LOW,
+        "orientation",
+        mutable=True,
+        common_default=True,
+        common_values=_COMMON_ORIENTATION,
     ),
     # Rendering characteristics: unstable, spoofable and privacy-sensitive.
     "canvas_digest": SignalSpec(
-        "canvas_digest", CATEGORY_RENDERING, 10.0, 0.25, RELIABILITY_LOW, "rendering",
-        mutable=True, privacy_sensitive=True,
+        "canvas_digest",
+        CATEGORY_RENDERING,
+        10.0,
+        0.25,
+        RELIABILITY_LOW,
+        "rendering",
+        mutable=True,
+        privacy_sensitive=True,
     ),
     "webgl_digest": SignalSpec(
-        "webgl_digest", CATEGORY_RENDERING, 10.0, 0.25, RELIABILITY_LOW, "rendering",
-        mutable=True, privacy_sensitive=True,
+        "webgl_digest",
+        CATEGORY_RENDERING,
+        10.0,
+        0.25,
+        RELIABILITY_LOW,
+        "rendering",
+        mutable=True,
+        privacy_sensitive=True,
     ),
     "webgl_renderer": SignalSpec(
-        "webgl_renderer", CATEGORY_RENDERING, 8.0, 0.20, RELIABILITY_LOW, "rendering",
-        mutable=True, privacy_sensitive=True, common_values=_COMMON_RENDERERS,
+        "webgl_renderer",
+        CATEGORY_RENDERING,
+        8.0,
+        0.20,
+        RELIABILITY_LOW,
+        "rendering",
+        mutable=True,
+        privacy_sensitive=True,
+        common_values=_COMMON_RENDERERS,
     ),
     # Session characteristics: kept as a separate identifier, never a device ID.
     "session_viewport": SignalSpec(
-        "session_viewport", CATEGORY_SESSION, 4.0, 0.20, RELIABILITY_VERY_LOW, "screen",
-        mutable=True, common_default=True,
+        "session_viewport",
+        CATEGORY_SESSION,
+        4.0,
+        0.20,
+        RELIABILITY_VERY_LOW,
+        "screen",
+        mutable=True,
+        common_default=True,
     ),
     "session_timezone": SignalSpec(
-        "session_timezone", CATEGORY_SESSION, 4.0, 0.25, RELIABILITY_LOW, "locale",
-        mutable=True, common_values=_COMMON_TIMEZONES,
+        "session_timezone",
+        CATEGORY_SESSION,
+        4.0,
+        0.25,
+        RELIABILITY_LOW,
+        "locale",
+        mutable=True,
+        common_values=_COMMON_TIMEZONES,
     ),
     "session_languages": SignalSpec(
-        "session_languages", CATEGORY_SESSION, 4.0, 0.25, RELIABILITY_LOW, "locale",
-        mutable=True, common_values=_COMMON_LANGUAGES,
+        "session_languages",
+        CATEGORY_SESSION,
+        4.0,
+        0.25,
+        RELIABILITY_LOW,
+        "locale",
+        mutable=True,
+        common_values=_COMMON_LANGUAGES,
     ),
     "session_touch_points": SignalSpec(
-        "session_touch_points", CATEGORY_SESSION, 4.0, 0.25, RELIABILITY_LOW, "touch",
-        mutable=True, common_values=_COMMON_TOUCH,
+        "session_touch_points",
+        CATEGORY_SESSION,
+        4.0,
+        0.25,
+        RELIABILITY_LOW,
+        "touch",
+        mutable=True,
+        common_values=_COMMON_TOUCH,
     ),
 }
+
 
 # Purpose-separated HMAC namespaces. Changing a namespace is a version change.
 def _signal_purpose(version: str, key: str) -> str:
@@ -647,7 +793,9 @@ def parse_fingerprint_payload(
         parsed.issues.append("unsupported_version")
         parsed.anomalies.add("unsupported_fingerprint_version")
     if raw is None:
-        parsed.version = provided_version if provided_version in SUPPORTED_FINGERPRINT_VERSIONS else LEGACY_FINGERPRINT_VERSION
+        parsed.version = (
+            provided_version if provided_version in SUPPORTED_FINGERPRINT_VERSIONS else LEGACY_FINGERPRINT_VERSION
+        )
         if not provided_version and user_agent:
             parsed.signals.update(_server_browser_signals(user_agent, accept_language, timezone))
             parsed.version = LEGACY_FINGERPRINT_VERSION
@@ -655,7 +803,9 @@ def parse_fingerprint_payload(
 
     if not isinstance(raw, dict):
         parsed.valid = False
-        parsed.version = provided_version if provided_version in SUPPORTED_FINGERPRINT_VERSIONS else LEGACY_FINGERPRINT_VERSION
+        parsed.version = (
+            provided_version if provided_version in SUPPORTED_FINGERPRINT_VERSIONS else LEGACY_FINGERPRINT_VERSION
+        )
         parsed.issues.append("invalid_payload_type")
         parsed.anomalies.add("malformed_fingerprint_payload")
         return parsed
@@ -670,7 +820,9 @@ def parse_fingerprint_payload(
         return parsed
     if len(encoded) > MAX_PAYLOAD_BYTES:
         parsed.valid = False
-        parsed.version = provided_version if provided_version in SUPPORTED_FINGERPRINT_VERSIONS else LEGACY_FINGERPRINT_VERSION
+        parsed.version = (
+            provided_version if provided_version in SUPPORTED_FINGERPRINT_VERSIONS else LEGACY_FINGERPRINT_VERSION
+        )
         parsed.issues.append("payload_too_large")
         parsed.anomalies.add("oversized_fingerprint_payload")
         return parsed
@@ -678,9 +830,7 @@ def parse_fingerprint_payload(
     payload_version = _clean_version(raw.get("version"))
     raw_version_value = raw.get("version")
     if "version" in raw and (
-        raw_version_value is None
-        or payload_version not in SUPPORTED_FINGERPRINT_VERSIONS
-        or payload_version == ""
+        raw_version_value is None or payload_version not in SUPPORTED_FINGERPRINT_VERSIONS or payload_version == ""
     ):
         parsed.valid = False
         parsed.issues.append("invalid_version")
@@ -698,7 +848,9 @@ def parse_fingerprint_payload(
     elif provided_version in SUPPORTED_FINGERPRINT_VERSIONS and parsed.valid:
         parsed.version = provided_version
     else:
-        parsed.version = LEGACY_FINGERPRINT_VERSION if payload_version not in SUPPORTED_FINGERPRINT_VERSIONS else payload_version
+        parsed.version = (
+            LEGACY_FINGERPRINT_VERSION if payload_version not in SUPPORTED_FINGERPRINT_VERSIONS else payload_version
+        )
 
     # Supports nested categories or a flat ``signals`` mapping.
     categories = {
@@ -744,7 +896,10 @@ def parse_fingerprint_payload(
             if spec is None or spec.category != category:
                 continue
             if isinstance(value, (dict, list, tuple)) and alias not in (
-                "languages", "session_languages", "screen_profile", "session_viewport"
+                "languages",
+                "session_languages",
+                "screen_profile",
+                "session_viewport",
             ):
                 parsed.issues.append(f"invalid_type:{alias}")
                 parsed.anomalies.add("unexpected_signal_type")
@@ -942,8 +1097,7 @@ def derive_fingerprint_hashes(pepper: str, parsed: ParsedFingerprint) -> dict[st
         return json.dumps(items, separators=(",", ":"), ensure_ascii=False)
 
     browser_keys = [
-        key for key, spec in SIGNAL_SPECS.items()
-        if spec.category in (CATEGORY_BROWSER, CATEGORY_RENDERING)
+        key for key, spec in SIGNAL_SPECS.items() if spec.category in (CATEGORY_BROWSER, CATEGORY_RENDERING)
     ]
     device_keys = [key for key, spec in SIGNAL_SPECS.items() if spec.category == CATEGORY_DEVICE]
     session_keys = [key for key, spec in SIGNAL_SPECS.items() if spec.category == CATEGORY_SESSION]
@@ -956,9 +1110,7 @@ def derive_fingerprint_hashes(pepper: str, parsed: ParsedFingerprint) -> dict[st
         "device_hash": device_hash,
         "session_hash": session_hash,
         "signals": signal_digests,
-        "signal_digests": {
-            key: value["digest"] for key, value in signal_digests.items() if value["digest"]
-        },
+        "signal_digests": {key: value["digest"] for key, value in signal_digests.items() if value["digest"]},
         "privacy_flags": sorted(parsed.privacy_flags),
         "automation_flags": sorted(parsed.automation_flags),
     }

@@ -22,10 +22,7 @@ UA_IPHONE = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) "
     "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
 )
-UA_DESKTOP = (
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/126.0.0.0 Safari/537.36"
-)
+UA_DESKTOP = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " "Chrome/126.0.0.0 Safari/537.36"
 
 
 class UnavailableProvider:
@@ -255,8 +252,9 @@ async def test_v3_clean_same_device_different_ip_is_approved_not_reviewed():
     assert data["verdict"] == "pass"
     assert data["retryable"] is False
     # A clean score is approved even when the engine records correlation-only
-    # device evidence. The evidence is still stored for moderators and audit.
-    assert data["clean_pct"] == 100
+    # device evidence. The evidence is still stored for moderators and audit,
+    # and the card is not shown as 100% clean because correlation exists.
+    assert 0 < data["clean_pct"] < 100
     assert data["checks"] == []
     assert data["review_reason"] == ""
     row = await repo.get_verification(data["verification_id"])
@@ -273,6 +271,7 @@ async def test_v3_clean_same_device_different_ip_is_approved_not_reviewed():
     repeat_data = repeat.json()
     assert repeat_data["status"] == "approved"
     assert repeat_data["review_reason"] == ""
+    assert repeat_data["clean_pct"] == data["clean_pct"]
 
 
 async def test_v3_strong_independent_evidence_blocks_even_without_provider():
@@ -284,8 +283,12 @@ async def test_v3_strong_independent_evidence_blocks_even_without_provider():
 
     banned_id = OLD_ID + 900
     await seed_observation(
-        repo, settings, discord_id=banned_id,
-        payload=desktop_payload(), ua=UA_DESKTOP, ip="8.8.8.8",
+        repo,
+        settings,
+        discord_id=banned_id,
+        payload=desktop_payload(),
+        ua=UA_DESKTOP,
+        ip="8.8.8.8",
     )
 
     client, csrf = await begin(app, repo, oauth, settings, raw="strong-alt", uid=OLD_ID + 70, username="newalt")
@@ -297,18 +300,22 @@ async def test_v3_strong_independent_evidence_blocks_even_without_provider():
     assert data["reason_code"] == "blocked"
     assert data["retryable"] is False
     assert data["enforced"] is False
+    assert data["clean_pct"] == 0
     assert "VPN" not in data["message"]
     row = await repo.get_verification(data["verification_id"])
     assert row["status"] == "blocked"
+    assert row["clean_pct"] == 0
+    assert row["card"]["clean_pct"] == 0
     assert row["alt_decision"] == "STRONG_ALT_EVIDENCE"
+    # Refreshing the decided result keeps 0% clean, not 100%.
+    repeat = run_structured_check(client, csrf, "8.8.8.8", desktop_payload(), ua=UA_DESKTOP)
+    assert repeat.json()["clean_pct"] == 0
     assert any(
-        e["evidence_type"] == "device_signal_similarity"
-        and e["related_account_id"] == banned_id
+        e["evidence_type"] == "device_signal_similarity" and e["related_account_id"] == banned_id
         for e in row["alt_evidence"]
     )
     assert any(
-        e["evidence_type"] == "network_exact_shared"
-        and e["related_account_id"] == banned_id
+        e["evidence_type"] == "network_exact_shared" and e["related_account_id"] == banned_id
         for e in row["alt_evidence"]
     )
     assert row["ip_hash"] is None and row["subnet_hash"] is None and row["fingerprint_hash"] is None
@@ -330,8 +337,12 @@ async def test_v3_manipulated_signals_are_manual_review_not_auto_block():
 
     banned_id = OLD_ID + 901
     await seed_observation(
-        repo, settings, discord_id=banned_id,
-        payload=desktop_payload(), ua=UA_DESKTOP, ip="8.8.4.4",
+        repo,
+        settings,
+        discord_id=banned_id,
+        payload=desktop_payload(),
+        ua=UA_DESKTOP,
+        ip="8.8.4.4",
     )
 
     manipulated = desktop_payload(automation={"webdriver": True, "headless": True})
@@ -353,8 +364,12 @@ async def test_v3_expired_or_old_version_evidence_does_not_condemn():
     oauth = FakeOAuth()
     app = create_app(settings=settings, repo=repo, intel=FakeIntel(), oauth=oauth)
     await seed_observation(
-        repo, settings, discord_id=OLD_ID + 902,
-        payload=desktop_payload(), ua=UA_DESKTOP, ip="8.8.8.8",
+        repo,
+        settings,
+        discord_id=OLD_ID + 902,
+        payload=desktop_payload(),
+        ua=UA_DESKTOP,
+        ip="8.8.8.8",
         observed_at=now - dt.timedelta(days=100),
         expires_at=now - dt.timedelta(days=10),
     )
@@ -369,8 +384,12 @@ async def test_v3_expired_or_old_version_evidence_does_not_condemn():
     oauth2 = FakeOAuth()
     app2 = create_app(settings=settings, repo=repo2, intel=FakeIntel(), oauth=oauth2)
     await seed_observation(
-        repo2, settings, discord_id=OLD_ID + 903,
-        payload={**desktop_payload(), "version": "2"}, ua=UA_DESKTOP, ip="8.8.4.4",
+        repo2,
+        settings,
+        discord_id=OLD_ID + 903,
+        payload={**desktop_payload(), "version": "2"},
+        ua=UA_DESKTOP,
+        ip="8.8.4.4",
         version="2",
     )
     client2, csrf2 = await begin(app2, repo2, oauth2, settings, raw="old-version", uid=OLD_ID + 73, username="oldver")
@@ -378,10 +397,7 @@ async def test_v3_expired_or_old_version_evidence_does_not_condemn():
     assert data2["status"] == "approved"
     row2 = await repo2.get_verification(data2["verification_id"])
     assert row2["alt_decision"] == "LOW_RISK"
-    assert not any(
-        e["confidence"] > 0 and e["related_account_id"] == OLD_ID + 903
-        for e in row2["alt_evidence"]
-    )
+    assert not any(e["confidence"] > 0 and e["related_account_id"] == OLD_ID + 903 for e in row2["alt_evidence"])
 
 
 async def test_v3_malformed_oversized_and_invalid_version_payloads_are_safe():
@@ -398,7 +414,9 @@ async def test_v3_malformed_oversized_and_invalid_version_payloads_are_safe():
         oauth = FakeOAuth()
         app = create_app(settings=settings, repo=repo, intel=FakeIntel(), oauth=oauth)
         uid = OLD_ID + 80 + index
-        client, csrf = await begin(app, repo, oauth, settings, raw=f"bad-payload-{index}", uid=uid, username=f"bad{index}")
+        client, csrf = await begin(
+            app, repo, oauth, settings, raw=f"bad-payload-{index}", uid=uid, username=f"bad{index}"
+        )
         version = "999" if isinstance(payload, dict) and payload.get("version") == "999" else "3"
         resp = run_structured_check(client, csrf, "8.8.8.8", payload, ua=UA_DESKTOP, version=version)
         assert resp.status_code == 200, resp.text
@@ -443,8 +461,13 @@ async def test_v3_ignores_client_supplied_legacy_fingerprint_for_identity():
     banned_id = OLD_ID + 910
     banned_fp = fingerprint_hash(settings.hash_pepper, "bad-device")
     await repo.upsert_hashes(
-        GUILD_ID, banned_id, "CoolName", "",
-        {"fingerprint": banned_fp}, "banned", dt.datetime.now(UTC) + dt.timedelta(days=90),
+        GUILD_ID,
+        banned_id,
+        "CoolName",
+        "",
+        {"fingerprint": banned_fp},
+        "banned",
+        dt.datetime.now(UTC) + dt.timedelta(days=90),
     )
     await repo.add_banned_account(GUILD_ID, banned_id, "CoolName", "", "alt", 555)
 
@@ -465,15 +488,21 @@ async def test_v3_clean_shared_ipv6_subnet_is_approved_not_blocked():
     app = create_app(settings=settings, repo=repo, intel=FakeIntel(), oauth=oauth)
     banned_id = OLD_ID + 911
     await seed_observation(
-        repo, settings, discord_id=banned_id,
-        payload=iphone_payload(), ua=UA_IPHONE, ip="2001:db8:abcd:1::10",
+        repo,
+        settings,
+        discord_id=banned_id,
+        payload=iphone_payload(),
+        ua=UA_IPHONE,
+        ip="2001:db8:abcd:1::10",
     )
     client, csrf = await begin(app, repo, oauth, settings, raw="ipv6-subnet", uid=OLD_ID + 92, username="ipv6user")
     data = run_structured_check(client, csrf, "2001:db8:abcd:1::20", desktop_payload(), ua=UA_DESKTOP).json()
     assert data["status"] == "approved"
     assert data["verdict"] == "pass"
-    assert data["clean_pct"] == 100
+    assert 0 < data["clean_pct"] < 100
     row = await repo.get_verification(data["verification_id"])
+    assert row["clean_pct"] == data["clean_pct"]
+    assert row["card"]["clean_pct"] == data["clean_pct"]
     assert row["alt_decision"] == "SUSPICIOUS"
     assert row["alt_decision"] != "STRONG_ALT_EVIDENCE"
     assert any(

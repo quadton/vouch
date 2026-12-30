@@ -11,35 +11,36 @@ from starlette.requests import Request
 
 from tests.conftest import make_settings
 from tests.fakes import FakeIntel, FakeOAuth, FakeRepo
-from tests.test_verify_flow import CSRF_RE, GUILD_ID, OLD_ID, issue_token, mod_login, run_check, start_verification, user
-from vouch.crypto import ip_hashes, pkce_challenge, token_hash
+from tests.test_verify_flow import GUILD_ID, OLD_ID, issue_token, mod_login, run_check, start_verification
+from vouch.crypto import pkce_challenge
 from vouch.models import STATUS_APPROVED, STATUS_BLOCKED, STATUS_REVIEW
 from vouch.web.app import create_app
-from vouch.web.deps import client_ip, resolve_client_ip, safe_next, trusted_proxy_networks
+from vouch.web.deps import resolve_client_ip, safe_next, trusted_proxy_networks
 from vouch.web.oauth import TOKEN_URL, DiscordOAuth, DiscordOAuthError, DiscordUser
 
 UTC = dt.timezone.utc
 
 
-def make_request(app, headers: dict[str, str] | None = None, *, client=("127.0.0.1", 51000), scheme: str = "http") -> Request:
-    raw_headers = [
-        (k.lower().encode("latin-1"), v.encode("latin-1"))
-        for k, v in (headers or {}).items()
-    ]
-    return Request({
-        "type": "http",
-        "http_version": "1.1",
-        "method": "GET",
-        "path": "/",
-        "raw_path": b"/",
-        "query_string": b"",
-        "root_path": "",
-        "scheme": scheme,
-        "headers": raw_headers,
-        "client": client,
-        "server": ("testserver", 80),
-        "app": app,
-    })
+def make_request(
+    app, headers: dict[str, str] | None = None, *, client=("127.0.0.1", 51000), scheme: str = "http"
+) -> Request:
+    raw_headers = [(k.lower().encode("latin-1"), v.encode("latin-1")) for k, v in (headers or {}).items()]
+    return Request(
+        {
+            "type": "http",
+            "http_version": "1.1",
+            "method": "GET",
+            "path": "/",
+            "raw_path": b"/",
+            "query_string": b"",
+            "root_path": "",
+            "scheme": scheme,
+            "headers": raw_headers,
+            "client": client,
+            "server": ("testserver", 80),
+            "app": app,
+        }
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -261,15 +262,18 @@ async def test_moderator_cannot_override_prohibited_connection_via_queue_or_api(
 async def test_moderator_api_strips_hash_fields(client, settings, repo, oauth):
     await repo.ensure_guild(GUILD_ID, "Test Server")
     row = await repo.create_verification(GUILD_ID, 4321, "helduser", "Held", None, "unknown", None, 30)
-    await repo.update_verification(row["id"], {
-        "status": STATUS_REVIEW,
-        "verdict": "review",
-        "card": {"signals": [], "verdict": "review"},
-        "ip_hash": "secret-ip-hash",
-        "subnet_hash": "secret-subnet-hash",
-        "fingerprint_hash": "secret-fp-hash",
-        "token_hash": "secret-token-hash",
-    })
+    await repo.update_verification(
+        row["id"],
+        {
+            "status": STATUS_REVIEW,
+            "verdict": "review",
+            "card": {"signals": [], "verdict": "review"},
+            "ip_hash": "secret-ip-hash",
+            "subnet_hash": "secret-subnet-hash",
+            "fingerprint_hash": "secret-fp-hash",
+            "token_hash": "secret-token-hash",
+        },
+    )
 
     mod_client = TestClient(client.app)
     mod_login(mod_client, oauth, repo, next_url=f"/dashboard/guild/{GUILD_ID}/queue")
@@ -278,7 +282,12 @@ async def test_moderator_api_strips_hash_fields(client, settings, repo, oauth):
     payload = api.text
     for secret in ("secret-ip-hash", "secret-subnet-hash", "secret-fp-hash", "secret-token-hash"):
         assert secret not in payload
-    assert "ip_hash" not in payload and "subnet_hash" not in payload and "fingerprint_hash" not in payload and "token_hash" not in payload
+    assert (
+        "ip_hash" not in payload
+        and "subnet_hash" not in payload
+        and "fingerprint_hash" not in payload
+        and "token_hash" not in payload
+    )
     rows = api.json()["queue"]
     assert rows and rows[0]["discord_id"] == 4321
 
@@ -294,12 +303,22 @@ async def test_concurrent_token_consumption_allows_only_one_start(repo: FakeRepo
     now = dt.datetime.now(UTC)
     results = await asyncio.gather(
         repo.start_verification_from_token(
-            token_hash="tokhash", guild_id=GUILD_ID, discord_id=1234,
-            username="u", display_name="", now=now, review_retention_days=30,
+            token_hash="tokhash",
+            guild_id=GUILD_ID,
+            discord_id=1234,
+            username="u",
+            display_name="",
+            now=now,
+            review_retention_days=30,
         ),
         repo.start_verification_from_token(
-            token_hash="tokhash", guild_id=GUILD_ID, discord_id=1234,
-            username="u", display_name="", now=now, review_retention_days=30,
+            token_hash="tokhash",
+            guild_id=GUILD_ID,
+            discord_id=1234,
+            username="u",
+            display_name="",
+            now=now,
+            review_retention_days=30,
         ),
     )
     assert sum(1 for r in results if r) == 1
@@ -307,16 +326,32 @@ async def test_concurrent_token_consumption_allows_only_one_start(repo: FakeRepo
 
     # Expired token cannot start a verification.
     await repo.create_token("oldhash", GUILD_ID, 1234, None, "unknown", now - dt.timedelta(seconds=1))
-    assert await repo.start_verification_from_token(
-        token_hash="oldhash", guild_id=GUILD_ID, discord_id=1234,
-        username="u", display_name="", now=now, review_retention_days=30,
-    ) is None
+    assert (
+        await repo.start_verification_from_token(
+            token_hash="oldhash",
+            guild_id=GUILD_ID,
+            discord_id=1234,
+            username="u",
+            display_name="",
+            now=now,
+            review_retention_days=30,
+        )
+        is None
+    )
     # Cross-user token cannot start a verification.
     await repo.create_token("otherhash", GUILD_ID, 1234, None, "unknown", now + dt.timedelta(hours=1))
-    assert await repo.start_verification_from_token(
-        token_hash="otherhash", guild_id=GUILD_ID, discord_id=9999,
-        username="u", display_name="", now=now, review_retention_days=30,
-    ) is None
+    assert (
+        await repo.start_verification_from_token(
+            token_hash="otherhash",
+            guild_id=GUILD_ID,
+            discord_id=9999,
+            username="u",
+            display_name="",
+            now=now,
+            review_retention_days=30,
+        )
+        is None
+    )
 
 
 async def test_concurrent_attempt_claim_and_decision_invariants(repo: FakeRepo):

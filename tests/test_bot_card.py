@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from vouch.bot.bot import build_card_embed
+from vouch.models import effective_clean_pct
 from vouch.web.app import templates
 
 
@@ -58,3 +59,25 @@ def test_web_card_template_hides_ip_fields_and_keeps_signals():
     assert "AS64500" not in html
     assert "Ashburn" not in html
     assert "Datacenter IP" in html
+
+
+def test_effective_clean_pct_caps_alt_and_review_results():
+    assert effective_clean_pct(100, status="approved") == 100
+    assert effective_clean_pct(100, status="blocked", points=0) == 0
+    assert effective_clean_pct(100, status="banned", points=0) == 0
+    assert effective_clean_pct(100, status="review", points=0) == 50
+    assert effective_clean_pct(65, status="review", points=35) == 65
+    assert effective_clean_pct(100, status="approved", alt_decision="HIGH_RISK", alt_confidence=0.6) == 40
+
+
+def test_old_blocked_and_review_cards_do_not_show_100_clean():
+    template = templates.env.get_template("_card.html")
+    blocked = template.render(
+        item={"card": {**full_card(), "verdict": "block", "clean_pct": 100}, "status": "blocked", "verdict": "block", "clean_pct": 100, "points": 0}
+    )
+    assert "0<small>% clean</small>" in blocked
+    review = template.render(
+        item={"card": {**full_card(), "clean_pct": 100}, "status": "review", "verdict": "review", "clean_pct": 100, "points": 0}
+    )
+    assert "50<small>% clean</small>" in review
+    assert "100<small>% clean</small>" not in review

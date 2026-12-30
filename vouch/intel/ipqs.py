@@ -10,6 +10,7 @@ country_code, city, timezone, mobile, residential_proxy (when present).
 Every field is type-validated. A missing field stays ``None`` and is never
 read as False. A high fraud score alone never becomes a VPN confirmation.
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -123,8 +124,16 @@ def parse_ipqs_response(data: Any, *, observed_at: Any = None) -> ProviderResult
     if mobile_field is None and connection_type in {"mobile", "cellular"}:
         mobile_field = True
 
-    vpn = True if (vpn_field is True or active_vpn is True) else (False if vpn_field is not None or active_vpn is not None else None)
-    tor = True if (tor_field is True or active_tor is True) else (False if tor_field is not None or active_tor is not None else None)
+    vpn = (
+        True
+        if (vpn_field is True or active_vpn is True)
+        else (False if vpn_field is not None or active_vpn is not None else None)
+    )
+    tor = (
+        True
+        if (tor_field is True or active_tor is True)
+        else (False if tor_field is not None or active_tor is not None else None)
+    )
     proxy = True if proxy_field is True else (False if proxy_field is not None else None)
     if residential_field is True:
         proxy = True
@@ -226,10 +235,7 @@ def parse_ipqs_response(data: Any, *, observed_at: Any = None) -> ProviderResult
             )
         )
 
-    privacy_available = any(
-        value is not None
-        for value in (vpn_field, active_vpn, tor_field, active_tor, proxy_field)
-    )
+    privacy_available = any(value is not None for value in (vpn_field, active_vpn, tor_field, active_tor, proxy_field))
     extra = {
         "fraud_score": fraud_score,
         "recent_abuse": recent_abuse,

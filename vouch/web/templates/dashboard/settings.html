@@ -1,13 +1,17 @@
-{% extends "base.html" %}
-{% block title %}Settings · {{ guild.name or guild.id }} · CTA Verification{% endblock %}
-{% block content %}
-<p class="eyebrow">Server dashboard</p>
-<h1>Settings</h1>
-{% include "dashboard/_nav.html" %}
+{% extends "dashboard/base_dash.html" %}
+{% block title %}Settings · {{ guild.name or guild.id }} · Vouch{% endblock %}
+{% block crumb %}Settings{% endblock %}
+{% block dash_content %}
+<div class="page-title-row">
+  <div>
+    <p class="eyebrow">Server dashboard</p>
+    <h1>Settings</h1>
+  </div>
+</div>
 
-{% if saved %}<div class="notice good">Settings saved. The change is in the audit log.</div>{% endif %}
+{% if saved %}<div class="notice good" role="status">Settings saved. The change is in the audit log.</div>{% endif %}
 {% if errors %}
-  <div class="notice bad">
+  <div class="notice bad" role="alert">
     <strong>Settings were not saved.</strong>
     <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
   </div>
@@ -54,6 +58,23 @@
         <label for="block_threshold">Block at (points)</label>
         <input id="block_threshold" name="block_threshold" type="number" min="1" max="2000" value="{{ guild.block_threshold }}">
         <span class="help">Default 55. Must be greater than the review threshold.</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Anti-alt policy</h2>
+    <p class="muted small">This policy controls how account correlation results affect verification. Strong independent evidence always blocks, and uncertain or degraded checks always go to retry or review.</p>
+    <div class="form-grid">
+      <div class="field">
+        <label for="alt_policy">Review policy</label>
+        <select id="alt_policy" name="alt_policy">
+          {% set policy = guild.get('alt_policy', 'standard') %}
+          <option value="standard" {% if policy == 'standard' %}selected{% endif %}>Standard (recommended): strong blocks, uncertain holds, suspicious and high risk are advisory</option>
+          <option value="high_risk_review" {% if policy == 'high_risk_review' %}selected{% endif %}>Hold high risk and uncertain results for review</option>
+          <option value="strict" {% if policy == 'strict' %}selected{% endif %}>Strict: hold suspicious, high risk and uncertain results for review</option>
+        </select>
+        <span class="help">Weak shared-network evidence never proves the same person. Exemptions do not bypass strong evidence or degraded checks.</span>
       </div>
     </div>
   </section>
@@ -111,7 +132,7 @@
 
   <div class="button-row">
     <button class="button" type="submit">Save settings</button>
-    <a class="button secondary" href="/security">What CTA Verification collects</a>
+    <a class="button secondary" href="/security">What Vouch collects</a>
   </div>
 </form>
 {% endblock %}

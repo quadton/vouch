@@ -1,6 +1,7 @@
 """Moderator dashboard (server-rendered). Every action requires a session for a
 user with MANAGE_GUILD on the server (checked from Discord OAuth) and a valid
 CSRF token. Every write is written to the audit log."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -10,7 +11,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
 from ..logging_system import emit_event
-from ..models import STATUS_BLOCKED, STATUS_REVIEW, STATUS_RETRY
+from ..models import STATUS_REVIEW
+from ..monitoring.dashboard import build_dashboard_snapshot
 from ..scoring import DEFAULT_WEIGHTS, SIGNAL_LABELS, merged_weights
 from .deps import (
     check_csrf,
@@ -19,7 +21,6 @@ from .deps import (
     load_guild_for_mod,
     mod_from_post,
     render,
-    ts,
 )
 from .settings_utils import parse_settings
 
@@ -135,10 +136,17 @@ async def queue_approve(request: Request, guild_id: int, verification_id: str):
     if approved is None:
         raise HTTPException(status_code=409, detail="This verification is not in the review queue.")
     await emit_event(
-        repo, guild_id, "admin.moderator_action",
-        moderator_id=int(session["uid"]), moderator_name=session.get("uname") or "",
-        user_id=int(verification["discord_id"]), username=verification.get("username") or "",
-        decision="approved", risk="medium", detection="review_queue", summary="Moderator approved a held verification",
+        repo,
+        guild_id,
+        "admin.moderator_action",
+        moderator_id=int(session["uid"]),
+        moderator_name=session.get("uname") or "",
+        user_id=int(verification["discord_id"]),
+        username=verification.get("username") or "",
+        decision="approved",
+        risk="medium",
+        detection="review_queue",
+        summary="Moderator approved a held verification",
         details={"verification_id": str(verification_id), "note": note},
     )
     return RedirectResponse(url=f"/dashboard/guild/{guild_id}/queue?saved=approved", status_code=303)
@@ -160,10 +168,17 @@ async def queue_confirm_alt(request: Request, guild_id: int, verification_id: st
         note=note,
     )
     await emit_event(
-        repo, guild_id, "admin.moderator_action",
-        moderator_id=int(session["uid"]), moderator_name=session.get("uname") or "",
-        user_id=int(verification["discord_id"]), username=verification.get("username") or "",
-        decision="alt confirmed", risk="high", detection="review_queue", summary="Moderator confirmed an alt account",
+        repo,
+        guild_id,
+        "admin.moderator_action",
+        moderator_id=int(session["uid"]),
+        moderator_name=session.get("uname") or "",
+        user_id=int(verification["discord_id"]),
+        username=verification.get("username") or "",
+        decision="alt confirmed",
+        risk="high",
+        detection="review_queue",
+        summary="Moderator confirmed an alt account",
         details={"verification_id": str(verification_id), "note": note},
     )
     return RedirectResponse(url=f"/dashboard/guild/{guild_id}/queue?saved=alt", status_code=303)
@@ -200,7 +215,11 @@ async def settings_save(request: Request, guild_id: int):
             request,
             "dashboard/settings.html",
             {
-                "guild": {**guild, **{k: v for k, v in fields.items() if k != "weights"}, "weights": fields.get("weights", guild.get("weights"))},
+                "guild": {
+                    **guild,
+                    **{k: v for k, v in fields.items() if k != "weights"},
+                    "weights": fields.get("weights", guild.get("weights")),
+                },
                 "active": "settings",
                 "weights": merged_weights(fields.get("weights", guild.get("weights"))),
                 "default_weights": DEFAULT_WEIGHTS,
@@ -223,9 +242,14 @@ async def settings_save(request: Request, guild_id: int):
             details={"changed": sorted(changed.keys()), "weights": fields.get("weights")},
         )
         await emit_event(
-            repo, guild_id, "admin.config_changed",
-            moderator_id=int(session["uid"]), moderator_name=session.get("uname") or "",
-            decision="settings updated", risk="low", detection="dashboard",
+            repo,
+            guild_id,
+            "admin.config_changed",
+            moderator_id=int(session["uid"]),
+            moderator_name=session.get("uname") or "",
+            decision="settings updated",
+            risk="low",
+            detection="dashboard",
             summary="Server configuration changed in the dashboard",
             details={"changed": sorted(changed.keys())},
         )
@@ -334,9 +358,15 @@ async def appeal_decide(request: Request, guild_id: int, appeal_id: str, decisio
     if not appeal or int(appeal["guild_id"]) != int(guild_id):
         raise HTTPException(status_code=404, detail="Appeal not found.")
     if decision == "approve":
-        rows = [r for r in await repo.list_verifications_by_discord(int(appeal["discord_id"]), limit=10) if int(r["guild_id"]) == int(guild_id)]
+        rows = [
+            r
+            for r in await repo.list_verifications_by_discord(int(appeal["discord_id"]), limit=10)
+            if int(r["guild_id"]) == int(guild_id)
+        ]
         if any(r.get("rejection_code") == "prohibited_connection" for r in rows):
-            raise HTTPException(status_code=409, detail="A confirmed unsupported network rejection cannot be overridden.")
+            raise HTTPException(
+                status_code=409, detail="A confirmed unsupported network rejection cannot be overridden."
+            )
     note = str(form.get("note", ""))[:500]
     resolved = await repo.resolve_appeal(
         appeal_id,
@@ -348,13 +378,41 @@ async def appeal_decide(request: Request, guild_id: int, appeal_id: str, decisio
     if resolved is None:
         raise HTTPException(status_code=409, detail="Appeal was already resolved or cannot be approved.")
     await emit_event(
-        repo, guild_id, "admin.moderator_action",
-        moderator_id=int(session["uid"]), moderator_name=session.get("uname") or "",
-        user_id=int(appeal["discord_id"]), username=appeal.get("username") or "",
-        decision=decision, risk="medium", detection="appeal", summary=f"Moderator {decision}d an appeal",
+        repo,
+        guild_id,
+        "admin.moderator_action",
+        moderator_id=int(session["uid"]),
+        moderator_name=session.get("uname") or "",
+        user_id=int(appeal["discord_id"]),
+        username=appeal.get("username") or "",
+        decision=decision,
+        risk="medium",
+        detection="appeal",
+        summary=f"Moderator {decision}d an appeal",
         details={"appeal_id": str(appeal_id), "note": note},
     )
     return RedirectResponse(url=f"/dashboard/guild/{guild_id}/appeals?saved={decision}d", status_code=303)
+
+
+@router.get("/monitoring")
+async def monitoring_page(request: Request):
+    session = get_session(request)
+    if not session:
+        return RedirectResponse(url=_login_url("/dashboard/monitoring"), status_code=303)
+    settings = request.app.state.settings
+    if int(session.get("uid", 0)) not in settings.superadmin_ids:
+        raise HTTPException(status_code=403, detail="Monitoring is restricted to platform administrators.")
+    snapshot = await build_dashboard_snapshot(request.app, request.app.state.repo)
+    return render(
+        request,
+        "dashboard/monitoring.html",
+        {
+            "guild": None,
+            "active": "monitoring",
+            "snapshot": snapshot,
+            "health": snapshot["health"],
+        },
+    )
 
 
 @router.get("/security")

@@ -1,9 +1,13 @@
-{% extends "base.html" %}
-{% block title %}Audit log · {{ guild.name or guild.id }}{% endblock %}
-{% block content %}
-<p class="eyebrow">Server dashboard</p>
-<h1>Audit log</h1>
-{% include "dashboard/_nav.html" %}
+{% extends "dashboard/base_dash.html" %}
+{% block title %}Audit log · {{ guild.name or guild.id }} · Vouch{% endblock %}
+{% block crumb %}Audit log{% endblock %}
+{% block dash_content %}
+<div class="page-title-row">
+  <div>
+    <p class="eyebrow">Records</p>
+    <h1>Audit log</h1>
+  </div>
+</div>
 
 <section class="card">
   <p class="muted small">Every verification, moderator decision, settings change, appeal and ban action is recorded here. Cards hold only hashes and coarse data. Card snapshots are removed after 90 days.</p>
@@ -15,12 +19,12 @@
           {% for a in rows %}
             <tr>
               <td class="small muted">{{ a.created_at|dt }}</td>
-              <td class="small">{{ a.actor_name or 'CTA Verification' }}{% if a.actor_id %} <span class="muted mono">{{ a.actor_id }}</span>{% endif %}</td>
+              <td class="small">{{ a.actor_name or 'Vouch' }}{% if a.actor_id %} <span class="muted mono">{{ a.actor_id }}</span>{% endif %}</td>
               <td class="small"><strong>{{ a.action }}</strong></td>
               <td class="small mono">{{ a.target_id }}</td>
               <td class="small">
                 {% set d = a.details or {} %}
-                {% if d.verdict %}verdict {{ d.verdict }}, {{ d.points }} points, {{ d.clean_pct }}% clean{% endif %}
+                {% if d.verdict %}verdict {{ d.verdict }}, {{ d.points }} points, {{ d.clean_pct|clean_pct(d.verdict, d.points) }}% clean{% endif %}
                 {% if d.note %}<br>Note: {{ d.note }}{% endif %}
                 {% if d.changed %}<br>Changed: {{ d.changed|join(', ') }}{% endif %}
                 {% if d.flagged_linked_accounts is defined and d.flagged_linked_accounts %}<br>Flagged: {{ d.flagged_linked_accounts|join(', ') }}{% endif %}
@@ -37,7 +41,7 @@
       </table>
     </div>
   {% else %}
-    <p class="muted">No audit entries yet.</p>
+    <div class="empty-state">No audit entries yet.</div>
   {% endif %}
 </section>
 {% endblock %}

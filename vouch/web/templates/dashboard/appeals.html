@@ -1,16 +1,20 @@
-{% extends "base.html" %}
-{% block title %}Appeals · {{ guild.name or guild.id }}{% endblock %}
-{% block content %}
-<p class="eyebrow">Server dashboard</p>
-<h1>Appeals</h1>
-{% include "dashboard/_nav.html" %}
+{% extends "dashboard/base_dash.html" %}
+{% block title %}Appeals · {{ guild.name or guild.id }} · Vouch{% endblock %}
+{% block crumb %}Appeals{% endblock %}
+{% block dash_content %}
+<div class="page-title-row">
+  <div>
+    <p class="eyebrow">Moderation</p>
+    <h1>Appeals</h1>
+  </div>
+</div>
 
-{% if saved %}<div class="notice good">Appeal decision saved and written to the audit log.</div>{% endif %}
+{% if saved %}<div class="notice good" role="status">Appeal decision saved and written to the audit log.</div>{% endif %}
 
-<div class="notice warn">Approving an appeal whitelists that member's hashes as verified, removes them from the banned list, clears their flags and gives the role through the bot. Denying keeps the block.</div>
+<div class="notice warn"><strong>Before you decide.</strong> Approving an appeal whitelists that member's hashes as verified, removes them from the banned list, clears their flags and gives the role through the bot. Denying keeps the block.</div>
 
 {% if not appeals %}
-  <div class="card"><p class="muted">No appeals yet.</p></div>
+  <div class="card"><div class="empty-state">No appeals yet. Members can submit an appeal from their result page.</div></div>
 {% endif %}
 
 {% for a in appeals %}
@@ -32,7 +36,8 @@
         <input id="note-{{ a.id }}" name="note" maxlength="500" placeholder="Why this appeal is approved or denied">
         <div class="button-row">
           <button class="button" type="submit">Approve appeal</button>
-          <button class="button danger" type="submit" formaction="/dashboard/guild/{{ guild.id }}/appeals/{{ a.id }}/deny">Deny appeal</button>
+          <button class="button danger" type="submit" formaction="/dashboard/guild/{{ guild.id }}/appeals/{{ a.id }}/deny"
+                  formnovalidate>Deny appeal</button>
         </div>
       </form>
     {% endif %}

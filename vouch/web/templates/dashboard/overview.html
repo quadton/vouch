@@ -1,9 +1,17 @@
-{% extends "base.html" %}
-{% block title %}{{ guild.name or guild.id }} · CTA Verification{% endblock %}
-{% block content %}
-<p class="eyebrow">Server dashboard</p>
-<h1>{{ guild.name or ('Server ' ~ guild.id) }}</h1>
-{% include "dashboard/_nav.html" %}
+{% extends "dashboard/base_dash.html" %}
+{% block title %}{{ guild.name or guild.id }} · Vouch{% endblock %}
+{% block crumb %}Overview{% endblock %}
+{% block dash_content %}
+<div class="page-title-row">
+  <div>
+    <p class="eyebrow">Server dashboard</p>
+    <h1>{{ guild.name or ('Server ' ~ guild.id) }}</h1>
+  </div>
+  <div class="button-row">
+    <a class="button small" href="/dashboard/guild/{{ guild.id }}/queue">Review queue</a>
+    <a class="button small secondary" href="/dashboard/guild/{{ guild.id }}/settings">Settings</a>
+  </div>
+</div>
 
 {% if not guild.verified_role_id %}
   <div class="notice warn">No verified role is set yet. Members cannot get access. Open <a href="/dashboard/guild/{{ guild.id }}/settings">Settings</a> and set the role ID. You can also run <code>/cta verification setup</code> in Discord.</div>
@@ -23,6 +31,7 @@
     <dl class="kv">
       <dt>Review at</dt><dd>{{ guild.review_threshold }} points</dd>
       <dt>Block at</dt><dd>{{ guild.block_threshold }} points</dd>
+      <dt>Anti-alt policy</dt><dd>{{ guild.get('alt_policy', 'standard') }}</dd>
       <dt>Hash retention</dt><dd>{{ guild.hash_retention_days }} days</dd>
       <dt>Review card retention</dt><dd>{{ guild.review_retention_days }} days</dd>
       <dt>Verified role</dt><dd>{% if guild.verified_role_id %}<span class="mono">{{ guild.verified_role_id }}</span>{% else %}not set{% endif %}</dd>
@@ -35,22 +44,24 @@
   <section class="card">
     <h2>Recent activity</h2>
     {% if audit %}
-      <table>
-        <thead><tr><th>When</th><th>Action</th><th>By</th><th>Target</th></tr></thead>
-        <tbody>
-          {% for a in audit %}
-            <tr>
-              <td class="small muted">{{ a.created_at|dt('%m-%d %H:%M') }}</td>
-              <td class="small">{{ a.action }}</td>
-              <td class="small">{{ a.actor_name or 'CTA Verification' }}</td>
-              <td class="small mono">{{ a.target_id }}</td>
-            </tr>
-          {% endfor %}
-        </tbody>
-      </table>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>When</th><th>Action</th><th>By</th><th>Target</th></tr></thead>
+          <tbody>
+            {% for a in audit %}
+              <tr>
+                <td class="small muted">{{ a.created_at|dt('%m-%d %H:%M') }}</td>
+                <td class="small">{{ a.action }}</td>
+                <td class="small">{{ a.actor_name or 'Vouch' }}</td>
+                <td class="small mono">{{ a.target_id }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
       <p class="small"><a href="/dashboard/guild/{{ guild.id }}/audit">Open the full audit log</a></p>
     {% else %}
-      <p class="muted">No activity yet.</p>
+      <div class="empty-state">No activity yet. Verification decisions and moderator actions appear here.</div>
     {% endif %}
   </section>
 </div>
@@ -58,9 +69,9 @@
 <section class="card">
   <h2>How members verify</h2>
   <ol class="plain-list">
-    <li>A new member joins. CTA Verification keeps the verified role off and sends a private one-time link by DM. If DMs are closed, the member clicks Verify or runs <code>/cta verify</code> for a private link. Links are never posted publicly.</li>
-    <li>The member signs in with Discord on the verify page. CTA Verification checks the account and the connection.</li>
-    <li>Pass: the bot grants the verified role. Confirmed VPN, proxy or Tor: rejected immediately, with no retry and no review bypass. Review: the account waits in the review queue below.</li>
+    <li>A new member joins. Vouch keeps the verified role off and issues a private one-time link. The member gets it from the Verify panel button or with <code>/cta verify</code>. Links are never posted publicly.</li>
+    <li>The member signs in with Discord on the verify page. Vouch checks the account, device signals and connection.</li>
+    <li>Pass: the bot grants the verified role. Confirmed VPN, proxy or Tor: rejected immediately, with no retry and no review bypass. Review: the account waits in the review queue.</li>
   </ol>
   <p class="small muted">Discord command groups: <code>/cta verification</code>, <code>/cta security</code>, <code>/cta logging</code>, <code>/cta logs</code>, <code>/cta config</code>, <code>/cta profile</code>. Use <code>/cta help</code> in Discord.</p>
 </section>

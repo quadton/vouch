@@ -3,6 +3,7 @@
 Only HMAC digests and coarse metadata are stored here. Raw fingerprint
 inputs, raw IP addresses and secret material never appear in these models.
 """
+
 from __future__ import annotations
 
 import datetime as dt
@@ -107,9 +108,7 @@ class FingerprintObservation:
         expires_at = row.get("expires_at")
         return cls(
             discord_id=int(row.get("discord_id") or row.get("related_discord_id") or 0),
-            verification_id=(
-                str(row["verification_id"]) if row.get("verification_id") is not None else None
-            ),
+            verification_id=(str(row["verification_id"]) if row.get("verification_id") is not None else None),
             algorithm_version=str(row.get("algorithm_version") or row.get("fingerprint_version") or "1"),
             browser_hash=str(row.get("browser_hash") or ""),
             device_hash=str(row.get("device_hash") or ""),
@@ -119,9 +118,9 @@ class FingerprintObservation:
             automation_flags=[str(x) for x in (row.get("automation_flags") or [])][:32],
             observed_at=observed_at if isinstance(observed_at, dt.datetime) else _parse_dt(observed_at),
             expires_at=expires_at if isinstance(expires_at, dt.datetime) else _parse_dt(expires_at),
-            observation_id=int(row["observation_id"]) if row.get("observation_id") is not None else (
-                int(row["id"]) if row.get("id") is not None else None
-            ),
+            observation_id=int(row["observation_id"])
+            if row.get("observation_id") is not None
+            else (int(row["id"]) if row.get("id") is not None else None),
         )
 
 
@@ -153,9 +152,7 @@ class NetworkObservation:
     def from_row(cls, row: dict[str, Any]) -> "NetworkObservation":
         return cls(
             discord_id=int(row.get("discord_id") or 0),
-            verification_id=(
-                str(row["verification_id"]) if row.get("verification_id") is not None else None
-            ),
+            verification_id=(str(row["verification_id"]) if row.get("verification_id") is not None else None),
             ip_hash=str(row.get("ip_hash") or ""),
             subnet_hash=str(row.get("subnet_hash") or ""),
             network_type=str(row.get("network_type") or ""),
@@ -257,9 +254,7 @@ class Evidence:
             reliability=float(data.get("reliability") or 0.0),
             observed_at=_parse_dt(data.get("observed_at")),
             related_account_id=(
-                int(data["related_account_id"])
-                if data.get("related_account_id") is not None
-                else None
+                int(data["related_account_id"]) if data.get("related_account_id") is not None else None
             ),
             fingerprint_version=str(data.get("fingerprint_version") or ""),
             historical=bool(data.get("historical", False)),
