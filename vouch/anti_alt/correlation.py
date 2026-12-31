@@ -703,7 +703,11 @@ def evaluate_correlation(inp: CorrelationInput, config: AntiAltConfig | None = N
     if not has_relation:
         decision = DECISION_LOW_RISK
         reasons.append("no relationship evidence above noise threshold")
-    elif device_conflicts and has_relation:
+    elif (
+        device_conflicts
+        and has_relation
+        and (device_conf >= cfg.meaningful_category or correlation >= cfg.suspicious_threshold)
+    ):
         decision = DECISION_MANUAL_REVIEW
         reasons.append("conflicting device evidence needs manual review")
     elif inp.manipulation_flags and has_relation and correlation >= cfg.high_risk_threshold:

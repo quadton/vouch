@@ -61,23 +61,49 @@ def test_web_card_template_hides_ip_fields_and_keeps_signals():
     assert "Datacenter IP" in html
 
 
-def test_effective_clean_pct_caps_alt_and_review_results():
+def test_effective_clean_pct_caps_only_real_alt_evidence():
     assert effective_clean_pct(100, status="approved") == 100
     assert effective_clean_pct(100, status="blocked", points=0) == 0
     assert effective_clean_pct(100, status="banned", points=0) == 0
-    assert effective_clean_pct(100, status="review", points=0) == 50
+    # A provider or score review with no correlation evidence keeps its real score.
+    assert effective_clean_pct(100, status="review", points=0) == 100
+    assert effective_clean_pct(100, status="review", points=0, alt_decision="LOW_RISK", alt_confidence=0) == 100
     assert effective_clean_pct(65, status="review", points=35) == 65
+    assert effective_clean_pct(100, status="review", points=0, alt_decision="MANUAL_REVIEW", alt_confidence=0.2) == 80
+    assert effective_clean_pct(100, status="review", points=0, alt_decision="HIGH_RISK", alt_confidence=0.6) == 40
     assert effective_clean_pct(100, status="approved", alt_decision="HIGH_RISK", alt_confidence=0.6) == 40
 
 
-def test_old_blocked_and_review_cards_do_not_show_100_clean():
+def test_review_cards_show_real_score_and_correlation_evidence():
     template = templates.env.get_template("_card.html")
     blocked = template.render(
         item={"card": {**full_card(), "verdict": "block", "clean_pct": 100}, "status": "blocked", "verdict": "block", "clean_pct": 100, "points": 0}
     )
     assert "0<small>% clean</small>" in blocked
     review = template.render(
-        item={"card": {**full_card(), "clean_pct": 100}, "status": "review", "verdict": "review", "clean_pct": 100, "points": 0}
+        item={"card": {**full_card(), "clean_pct": 100}, "status": "review", "verdict": "review", "clean_pct": 100, "points": 0, "alt_decision": "LOW_RISK", "alt_confidence": 0}
     )
-    assert "50<small>% clean</small>" in review
-    assert "100<small>% clean</small>" not in review
+    assert "100<small>% clean</small>" in review
+    assert "50<small>% clean</small>" not in review
+    with_evidence = template.render(
+        item={
+            "card": {**full_card(), "clean_pct": 100},
+            "status": "review",
+            "verdict": "review",
+            "clean_pct": 100,
+            "points": 0,
+            "alt_decision": "MANUAL_REVIEW",
+            "alt_confidence": 0.2,
+            "alt_evidence": [
+                {
+                    "evidence_type": "conflicting_device_signals",
+                    "reason": "conflicting device evidence needs manual review",
+                    "related_account_id": 99,
+                    "strength": "weak",
+                }
+            ],
+        }
+    )
+    assert "80<small>% clean</small>" in with_evidence
+    assert "Account correlation evidence" in with_evidence
+    assert "conflicting device evidence needs manual review" in with_evidence

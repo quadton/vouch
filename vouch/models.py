@@ -49,17 +49,15 @@ def effective_clean_pct(
     """Return the clean percentage that matches the final outcome.
 
     The score percentage is the base. A blocked or banned account is never
-    shown as clean. A clean score (0 points) that is held or approved with
-    correlation evidence is capped so it is not shown as 100% clean.
+    shown as clean. Review or approval with real account-correlation evidence
+    is capped by that evidence, so a clean score is not shown as 100% clean.
+    A review with no correlation confidence keeps its real score; it must not
+    get an invented 50% value.
     """
     try:
         pct = max(0, min(100, int(clean_pct)))
     except (TypeError, ValueError):
         pct = 100
-    try:
-        points_value = max(0, int(points or 0))
-    except (TypeError, ValueError):
-        points_value = 0
     try:
         confidence = max(0.0, min(1.0, float(alt_confidence or 0.0)))
     except (TypeError, ValueError):
@@ -68,10 +66,7 @@ def effective_clean_pct(
     normalized_status = str(status or "").lower()
     if normalized_status in (STATUS_BLOCKED, STATUS_BANNED, "block"):
         return 0
-    if normalized_status == STATUS_REVIEW and points_value == 0:
-        risk_cap = 100 - int(round(confidence * 100))
-        return min(pct, 50, risk_cap)
-    if normalized_status == STATUS_APPROVED and decision in ALT_REVIEW_DECISIONS:
+    if normalized_status in (STATUS_REVIEW, STATUS_APPROVED) and decision in ALT_REVIEW_DECISIONS and confidence > 0:
         risk_cap = 100 - int(round(confidence * 100))
         return min(pct, risk_cap)
     return pct

@@ -65,8 +65,20 @@ def _discord_avatar_url(discord_id: Any, avatar: Any) -> str:
     return f"https://cdn.discordapp.com/avatars/{discord_id}/{avatar}.png?size=64"
 
 
-def _clean_pct_filter(value: Any, status: Any = "", points: Any = 0) -> int:
-    return effective_clean_pct(value, status=str(status or ""), points=points)
+def _clean_pct_filter(
+    value: Any,
+    status: Any = "",
+    points: Any = 0,
+    alt_decision: Any = "",
+    alt_confidence: Any = 0.0,
+) -> int:
+    return effective_clean_pct(
+        value,
+        status=str(status or ""),
+        points=points,
+        alt_decision=str(alt_decision or ""),
+        alt_confidence=alt_confidence,
+    )
 
 
 templates.env.filters["dt"] = _fmt_dt

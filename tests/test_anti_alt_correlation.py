@@ -196,6 +196,21 @@ def test_conflicting_device_evidence_goes_to_manual_review():
     assert any(e.evidence_type == "conflicting_device_signals" for e in result.evidence)
 
 
+def test_weak_conflicting_device_noise_does_not_force_manual_review():
+    result = evaluate(
+        device_links=[
+            device(
+                0.20,
+                conflicts=True,
+                contradictions=["platform"],
+            )
+        ]
+    )
+    assert result.conflicts is True
+    assert result.decision != DECISION_MANUAL_REVIEW
+    assert result.requires_block is False
+
+
 def test_expired_evidence_is_ignored_not_active():
     past = NOW - dt.timedelta(seconds=1)
     result = evaluate(

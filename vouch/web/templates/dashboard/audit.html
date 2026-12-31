@@ -24,14 +24,14 @@
               <td class="small mono">{{ a.target_id }}</td>
               <td class="small">
                 {% set d = a.details or {} %}
-                {% if d.verdict %}verdict {{ d.verdict }}, {{ d.points }} points, {{ d.clean_pct|clean_pct(d.verdict, d.points) }}% clean{% endif %}
+                {% if d.verdict %}verdict {{ d.verdict }}, {{ d.points }} points, {{ d.clean_pct|clean_pct(d.verdict, d.points, d.get('alt_decision', ''), d.get('alt_confidence', 0)) }}% clean{% endif %}
                 {% if d.note %}<br>Note: {{ d.note }}{% endif %}
                 {% if d.changed %}<br>Changed: {{ d.changed|join(', ') }}{% endif %}
                 {% if d.flagged_linked_accounts is defined and d.flagged_linked_accounts %}<br>Flagged: {{ d.flagged_linked_accounts|join(', ') }}{% endif %}
                 {% if d.username %}<br>Username: {{ d.username }}{% endif %}
                 {% if d.reason %}<br>Reason: {{ d.reason }}{% endif %}
                 {% if d.card %}
-                  {% set item = {'card': d.card, 'status': d.verdict or 'checked', 'verdict': d.verdict, 'points': d.points, 'clean_pct': d.clean_pct, 'username': d.card.username, 'discord_id': d.card.discord_id, 'review_reason': '', 'join_method': '', 'invite_code': '', 'decision_note': '', 'decided_at': none, 'decided_by': none} %}
+                  {% set item = {'card': d.card, 'status': d.verdict or 'checked', 'verdict': d.verdict, 'points': d.points, 'clean_pct': d.clean_pct, 'alt_decision': d.get('alt_decision', ''), 'alt_confidence': d.get('alt_confidence', 0), 'alt_evidence': [], 'username': d.card.username, 'discord_id': d.card.discord_id, 'review_reason': '', 'join_method': '', 'invite_code': '', 'decision_note': '', 'decided_at': none, 'decided_by': none} %}
                   {% include "_card.html" %}
                 {% endif %}
               </td>

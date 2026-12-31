@@ -317,7 +317,7 @@
       box.appendChild(el("p", "eyebrow", "Held for review"));
       box.appendChild(el("h1", "", "A moderator will review your account"));
       renderScore(box, data);
-      box.appendChild(el("p", "muted small", "This percentage reflects the final result, including score and account correlation checks."));
+      box.appendChild(el("p", "muted small", "This percentage is the risk score from the checks below."));
       box.appendChild(el("p", "", data.message || "Your account is held for moderator review. You do not need to do anything now."));
       if (data.review_reason) {
         var why = el("p", "small");
@@ -325,7 +325,7 @@
         why.appendChild(document.createTextNode(String(data.review_reason)));
         box.appendChild(why);
       }
-      addChecks(box, data.checks, "No score signals fired. The hold comes from the account correlation check.");
+      addChecks(box, data.checks, "No score signals fired.");
       var appeal = el("a", "button secondary", "Open an appeal");
       appeal.href = "/appeal?guild_id=" + encodeURIComponent(guildId);
       box.appendChild(appeal);

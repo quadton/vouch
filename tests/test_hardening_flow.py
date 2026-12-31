@@ -11,8 +11,11 @@ from tests.fakes import FakeIntel, FakeOAuth, FakeRepo
 from tests.test_verify_flow import GUILD_ID, OLD_ID, issue_token, run_check, start_verification, user
 from vouch.crypto import fingerprint_hash, ip_hashes, versioned_fingerprint_hash
 from vouch.intel.base import (
+    CLASS_PROBABLE_PROXY,
+    EVIDENCE_BEHAVIORAL,
     STATUS_OK,
     STATUS_UNAVAILABLE,
+    Evidence,
     ProviderResult,
 )
 from vouch.intel.ipqs import parse_ipqs_response
@@ -274,6 +277,35 @@ async def test_high_fraud_score_only_is_review_not_vpn_rejection():
     assert "vpn" not in row["card"]["ip_flags"]
     assert not any(e["event_type"] == "security.vpn_detected" for e in repo.log_events)
     assert await repo.pending_role_grants() == []
+
+
+async def test_free_geo_proxy_hint_is_advisory_not_a_review_hold():
+    hint = ProviderResult(
+        provider="local",
+        dataset_family="local",
+        status=STATUS_OK,
+        privacy_available=False,
+        evidence=[
+            Evidence(
+                category=CLASS_PROBABLE_PROXY,
+                source="ip-api",
+                provider_family="ip-api:free",
+                confidence=0.5,
+                reliability=0.5,
+                evidence_type=EVIDENCE_BEHAVIORAL,
+                detail="ip-api free proxy hint",
+            )
+        ],
+    )
+    app, repo, oauth, settings = make_flow(intel_obj=None, provider_result=hint)
+    client, csrf = await begin(app, repo, oauth, settings, raw="free-hint-token")
+    data = run_check(client, csrf, PUBLIC_IP, fp="free-hint-fp").json()
+    assert data["status"] == "approved", data
+    assert data["reason_code"] == "approved"
+    assert data["points"] == 0
+    assert data["clean_pct"] == 100
+    assert data["checks"] == []
+    assert [g["discord_id"] for g in await repo.pending_role_grants()] == [OLD_ID]
 
 
 async def test_local_only_deployment_approves_instead_of_retry():

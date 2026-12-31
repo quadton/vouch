@@ -50,6 +50,7 @@ from .crypto import (
     versioned_fingerprint_hash,
 )
 from .intel.base import (
+    PROBABLE_CLASSES,
     Assessment,
     IPInfo,
     IPProvider,
@@ -326,6 +327,34 @@ def public_review_explanation(review_reason: str, alt_decision: str = "") -> str
     if reason:
         return "This hold needs a moderator check before the account is approved."
     return ""
+
+
+def _has_reviewable_network_evidence(assessment: Assessment) -> bool:
+    """True only when a privacy-capable provider reported probable evidence.
+
+    The optional free ip-api lookup is context only. Its probable-proxy hint
+    must stay advisory and must not hold an otherwise clean account for review.
+    """
+    if assessment.state != STATE_SUSPICIOUS:
+        return False
+    results = list(getattr(assessment, "provider_results", []) or [])
+    if not results:
+        return True
+    privacy_providers = {
+        str(getattr(result, "provider", "") or getattr(result, "dataset_family", "") or "")
+        for result in results
+        if bool(getattr(result, "privacy_available", False))
+    }
+    if not privacy_providers:
+        return False
+    for item in assessment.evidence:
+        if item.category not in PROBABLE_CLASSES or item.freshness == "expired":
+            continue
+        source = str(item.source or "")
+        family = str(item.provider_family or "")
+        if source in privacy_providers or family in privacy_providers:
+            return True
+    return False
 
 
 def _risk_label(result: ScoreResult, prohibited: bool, age_blocked: bool, intel_pending: bool = False) -> str:
@@ -696,7 +725,7 @@ async def perform_check(
                 value = score_name_similarity(candidate_name, banned_name)
                 if value > best_sim:
                     best_sim = value
-        if best_sim >= 0.80:
+        if best_sim >= 0.85:
             name_sim_map[related_id] = round(best_sim, 4)
 
     prior_verifications = 0
@@ -983,9 +1012,10 @@ async def perform_check(
             # correlation results get a manual check.
             verdict = VERDICT_REVIEW
             engine_review_reason = policy_hold_reason or "Conflicting or uncertain account evidence needs manual review"
-        if verdict == VERDICT_PASS and assessment.state == STATE_SUSPICIOUS:
-            # Suspicious provider evidence (probable VPN/proxy/residential proxy)
-            # follows the review policy, never a mandatory VPN rejection.
+        network_review = _has_reviewable_network_evidence(assessment)
+        if verdict == VERDICT_PASS and network_review:
+            # A privacy-capable provider's probable VPN/proxy/residential proxy
+            # evidence follows the review policy, never a mandatory rejection.
             verdict = VERDICT_REVIEW
             review_reason = "Network intelligence needs review"
         if verdict == VERDICT_PASS:
@@ -995,7 +1025,7 @@ async def perform_check(
             status = STATUS_REVIEW
             reason_code = "review"
             review_reason = "Score in the review band"
-            if assessment.state == STATE_SUSPICIOUS and not result.hits:
+            if network_review and not result.hits:
                 review_reason = "Network intelligence needs review"
             if alt.downgrade_block_to_review and alt.reason:
                 review_reason = "Weak network or name evidence needs review"
@@ -1202,6 +1232,8 @@ async def perform_check(
             "verdict": verdict,
             "signals": [h.key for h in result.hits],
             "rejection_code": rejection_code,
+            "alt_decision": anti.decision,
+            "alt_confidence": round(float(anti.correlation_confidence), 4),
             "card": card_dict,
         },
     )
@@ -1306,14 +1338,15 @@ async def perform_check(
                 detection="score_review",
                 **base_kwargs,
             )
-        await emit_event(
-            repo,
-            guild_id,
-            "verification.rejected",
-            dedupe_key=f"{dedupe_base}:rejected",
-            detection=rejection_code or "blocked",
-            **base_kwargs,
-        )
+        else:
+            await emit_event(
+                repo,
+                guild_id,
+                "verification.rejected",
+                dedupe_key=f"{dedupe_base}:rejected",
+                detection=rejection_code or "blocked",
+                **base_kwargs,
+            )
 
     if fired_keys & {IP_VPN, IP_PROXY, IP_TOR, IP_HOSTING, IP_MULTI_ACCOUNT}:
         if "hosting" in flags and not prohibited:
