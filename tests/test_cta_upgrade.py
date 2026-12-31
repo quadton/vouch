@@ -50,7 +50,7 @@ UTC = dt.timezone.utc
 def test_command_hierarchy_is_grouped_and_small():
     assert vouch_group.name == "cta"
     top = {c.name for c in vouch_group.commands}
-    assert {"verification", "security", "logging", "logs", "config", "profile", "verify", "help"} <= top
+    assert {"verification", "security", "logging", "logs", "config", "profile", "catch", "verify", "help"} <= top
     # No flood of top-level commands.
     assert len(top) <= 10
     groups = {}
@@ -107,6 +107,7 @@ def test_admin_commands_require_manage_guild_permission():
         bot_module.vouch_config_export,
         bot_module.vouch_config_import,
         bot_module.vouch_config_history,
+        bot_module.vouch_catch,
     ]
     for command in admin_commands:
         assert command.default_permissions is not None, command.name

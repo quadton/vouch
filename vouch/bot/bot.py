@@ -36,6 +36,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from vouch.card import render_profile_card
+from vouch.catch_service import run_catch_scan
 from vouch.config import Settings, get_settings
 from vouch.crypto import new_token, token_hash
 from vouch.db import Repository
@@ -2329,6 +2330,151 @@ async def vouch_profile_inspect(interaction: discord.Interaction, member: discor
     )
 
 
+@vouch_group.command(name="catch", description="Run a fresh alt scan on one member and show their profile card")
+@app_commands.describe(member="Member to scan for alt accounts")
+@app_commands.default_permissions(manage_guild=True)
+async def vouch_catch(interaction: discord.Interaction, member: discord.Member):
+    guild = await _require_manage(interaction)
+    if guild is None:
+        return
+    if getattr(member, "bot", False):
+        await _error(interaction, "Bots do not have verification records.")
+        return
+    bot: VouchBot = interaction.client  # type: ignore[assignment]
+    guild_row = await bot.repo.get_guild(guild.id)
+    if not guild_row:
+        await _error(interaction, "Verification is not set up here yet. Run `/cta verification setup` first.")
+        return
+    row = await _latest_verification(bot, guild.id, member.id)
+    if not row:
+        await _error(interaction, "No verification record exists for this member in this server. Issue a verification link first.")
+        return
+
+    await interaction.response.defer(ephemeral=True)
+    try:
+        result = await run_catch_scan(bot.repo, bot.settings, guild_row, row, member)
+    except Exception:
+        log.exception("Catch scan failed for %s in guild %s", member.id, guild.id)
+        await interaction.followup.send(
+            "The scan could not finish. Try again later.", ephemeral=True
+        )
+        return
+
+    color = {
+        "clear": 0x22C55E,
+        "advisory": 0xF59E0B,
+        "review": 0xF59E0B,
+        "strong": 0xEF4444,
+        "incomplete": ACCENT,
+    }.get(result.scan_state, ACCENT)
+    embed = discord.Embed(
+        title=f"{BRAND} · Catch scan: {result.card.get('username') or member}",
+        color=color,
+        timestamp=dt.datetime.now(dt.timezone.utc),
+    )
+    embed.add_field(name="Member", value=f"{member} (`{member.id}`)", inline=True)
+    embed.add_field(
+        name="Scan result",
+        value=f"**{result.scan_label}**\n`{result.alt_decision}` · {int(round(result.alt_confidence * 100))}% confidence · risk {result.account_risk}",
+        inline=True,
+    )
+    embed.add_field(
+        name="Clean", value=f"**{result.clean_pct}%** ({result.points} points)", inline=True
+    )
+    stored = result.stored_status or "unknown"
+    if result.stored_decision:
+        stored += f" · `{result.stored_decision}`"
+    embed.add_field(name="Stored verification", value=stored[:1024], inline=True)
+    embed.add_field(
+        name="Account age", value=f"{float(result.card.get('account_age_days') or 0):.1f} days", inline=True
+    )
+    embed.add_field(name="Avatar", value=str(result.card.get("avatar_status") or "unknown"), inline=True)
+    join = str(result.card.get("join_method") or "unknown")
+    if result.card.get("invite_code"):
+        join += f" (`{result.card.get('invite_code')}`)"
+    embed.add_field(name="Join", value=join, inline=True)
+
+    signals = result.card.get("signals") or []
+    if signals:
+        lines = [f"• {s.get('label')} **+{s.get('points')}**" for s in signals[:12]]
+        embed.add_field(name="Signals (from first check)", value="\n".join(lines)[:1024], inline=False)
+    else:
+        embed.add_field(name="Signals (from first check)", value="None", inline=False)
+
+    linked = result.card.get("linked_accounts") or []
+    if linked:
+        lines = []
+        for link in linked[:8]:
+            status_text = f" ({link.get('status')})" if link.get("status") else ""
+            lines.append(f"• `{link.get('discord_id')}` {link.get('relation')}{status_text}")
+        embed.add_field(name="Linked accounts", value="\n".join(lines)[:1024], inline=False)
+
+    alt_evidence = [
+        e
+        for e in result.evidence
+        if isinstance(e, dict)
+        and (
+            float(e.get("confidence") or 0) > 0
+            or e.get("conflicts")
+            or e.get("evidence_type") in ("manipulation_or_inconsistency", "evidence_retrieval_failure")
+        )
+    ]
+    if alt_evidence:
+        lines = []
+        for evidence in alt_evidence[:8]:
+            reason = str(evidence.get("reason") or evidence.get("evidence_type") or "Correlation evidence")[:140]
+            conf = int(round(float(evidence.get("confidence") or 0) * 100))
+            related = evidence.get("related_account_id")
+            suffix = f" ({conf}%" + (f", account `{related}`" if related else "") + ")"
+            lines.append(f"• {reason}{suffix}")
+        embed.add_field(name="Correlation evidence", value="\n".join(lines)[:1024], inline=False)
+
+    link_issued = False
+    try:
+        await issue_verify_link(bot.settings, bot.repo, guild, member, None, "catch", notify=True)
+        link_issued = True
+        await _audit(
+            bot,
+            guild,
+            interaction.user,
+            "verification.link_issued",
+            details={"target_id": member.id, "source": "catch"},
+        )
+    except Exception:
+        log.exception("Catch link issue failed for %s in guild %s", member.id, guild.id)
+    if link_issued:
+        link_text = (
+            "A new private verification link was sent to the member by DM. "
+            "The link runs a live check of IP, VPN, proxy and Tor. "
+            "If their DMs are closed, they can click **Verify** or run `/cta verify`."
+        )
+    else:
+        link_text = "A new private link could not be issued. Run `/cta verification link` to try again."
+    embed.add_field(name="Live check link", value=link_text, inline=False)
+
+    notes = (
+        "The card and correlation scan use the hashes and device observation from the last verification. "
+        "They cannot see a live IP, VPN, proxy or browser; the new link covers that check. "
+        "This scan does not change roles or the stored decision."
+    )
+    if result.scan_state == "incomplete" and result.degradation:
+        notes += "\nFailed sources: " + ", ".join(result.degradation[:8])
+    embed.add_field(name="Scan notes", value=notes[:1024], inline=False)
+    embed.set_footer(text=f"{BRAND} · Scan only. No roles or decisions changed.")
+
+    file = await build_profile_file(
+        result.card,
+        member=member,
+        view="moderator",
+        guild_name=guild.name,
+        status=result.status,
+        verified_at=row.get("decided_at") or result.card.get("checked_at"),
+        member_since=getattr(member, "joined_at", None),
+    )
+    embed.set_image(url="attachment://cta-verification-card.png")
+    await interaction.followup.send(embed=embed, file=file, ephemeral=True)
+
+
 @vouch_group.command(name="verify", description="Get your own private one-time verification link in this server")
 async def vouch_verify(interaction: discord.Interaction):
     if interaction.guild is None or not isinstance(interaction.user, discord.Member):
@@ -2382,7 +2528,7 @@ async def vouch_help(interaction: discord.Interaction):
     )
     embed.add_field(
         name="Security",
-        value="`/cta security overview | age | detection | events`\n`/cta security blocklist | block-add | block-remove`\n`/cta security exempt-list | exempt-add | exempt-remove`",
+        value="`/cta catch <member>` — fresh alt scan and profile card (Manage Server)\n`/cta security overview | age | detection | events`\n`/cta security blocklist | block-add | block-remove`\n`/cta security exempt-list | exempt-add | exempt-remove`",
         inline=False,
     )
     embed.add_field(

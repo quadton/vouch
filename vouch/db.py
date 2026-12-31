@@ -1409,6 +1409,52 @@ class Repository:
         return {r["event_type"]: int(r["n"]) for r in rows}
 
     # --------------------------------------------------- anti-alt engine storage
+    async def get_subject_fingerprint_observation(
+        self,
+        guild_id: int,
+        discord_id: int,
+        verification_id: Any,
+    ) -> dict[str, Any] | None:
+        """Return the stored fingerprint observation for one verification."""
+        if not verification_id:
+            return None
+        row = await self.pool.fetchrow(
+            """
+            select *
+            from fingerprint_observations
+            where guild_id = $1 and discord_id = $2 and verification_id = $3
+            order by observed_at desc
+            limit 1
+            """,
+            guild_id,
+            discord_id,
+            _as_uuid(verification_id),
+        )
+        return dict(row) if row else None
+
+    async def get_subject_network_observation(
+        self,
+        guild_id: int,
+        discord_id: int,
+        verification_id: Any,
+    ) -> dict[str, Any] | None:
+        """Return the stored network observation for one verification."""
+        if not verification_id:
+            return None
+        row = await self.pool.fetchrow(
+            """
+            select *
+            from network_observations
+            where guild_id = $1 and discord_id = $2 and verification_id = $3
+            order by observed_at desc
+            limit 1
+            """,
+            guild_id,
+            discord_id,
+            _as_uuid(verification_id),
+        )
+        return dict(row) if row else None
+
     async def find_candidate_fingerprint_observations(
         self,
         guild_id: int,

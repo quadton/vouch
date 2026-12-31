@@ -415,6 +415,36 @@ class FakeRepo:
                     h["expires_at"] = max(h["expires_at"], expires_at)
 
     # ---- anti-alt engine storage
+    async def get_subject_fingerprint_observation(
+        self, guild_id: int, discord_id: int, verification_id: Any
+    ) -> dict[str, Any] | None:
+        matches = [
+            o
+            for o in self.fingerprint_observations
+            if o["guild_id"] == guild_id
+            and o["discord_id"] == discord_id
+            and str(o.get("verification_id")) == str(verification_id)
+        ]
+        if not matches:
+            return None
+        matches.sort(key=lambda o: o["observed_at"], reverse=True)
+        return copy.deepcopy(matches[0])
+
+    async def get_subject_network_observation(
+        self, guild_id: int, discord_id: int, verification_id: Any
+    ) -> dict[str, Any] | None:
+        matches = [
+            o
+            for o in self.network_observations
+            if o["guild_id"] == guild_id
+            and o["discord_id"] == discord_id
+            and str(o.get("verification_id")) == str(verification_id)
+        ]
+        if not matches:
+            return None
+        matches.sort(key=lambda o: o["observed_at"], reverse=True)
+        return copy.deepcopy(matches[0])
+
     async def find_candidate_fingerprint_observations(
         self,
         guild_id: int,
