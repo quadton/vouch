@@ -1240,7 +1240,8 @@ class Repository:
     async def pending_log_posts(self, limit: int = 50) -> list[dict[str, Any]]:
         rows = await self.pool.fetch(
             """
-            select v.id, v.guild_id, v.status, v.card, v.decided_at, v.verdict, v.points, v.clean_pct, g.log_channel_id, g.security_settings
+            select v.id, v.guild_id, v.status, v.card, v.decided_at, v.verdict, v.points, v.clean_pct,
+                   v.alt_decision, v.alt_confidence, v.alt_evidence, g.log_channel_id, g.security_settings
             from verifications v join guilds g on g.id = v.guild_id
             where g.log_channel_id is not null and v.log_posted_at is null
               and v.status in ('approved','review','blocked','banned')

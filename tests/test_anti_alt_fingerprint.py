@@ -390,6 +390,53 @@ def test_history_decay_and_expired_observations_do_not_dominate():
     assert by_id[3].historical is True
 
 
+def test_history_conflicts_come_from_the_best_matching_observation_only():
+    current, _ = make_obs(desktop_payload(), ua=UA_DESKTOP, discord_id=1, observed_at=NOW)
+    changed, _ = make_obs(
+        desktop_payload(device={"screen": "1366x768"}),
+        ua=UA_DESKTOP,
+        discord_id=2,
+        observed_at=NOW - dt.timedelta(hours=2),
+    )
+    matching, _ = make_obs(
+        desktop_payload(),
+        ua=UA_DESKTOP,
+        discord_id=2,
+        observed_at=NOW - dt.timedelta(hours=1),
+    )
+    for observations in ([changed, matching], [matching, changed]):
+        summary = evaluate_history(current, observations, now=NOW)
+        match = next(m for m in summary.matches if m.related_account_id == 2)
+        assert match.conflicts is False
+        assert match.contradictions == []
+        assert "screen_profile" in match.matched_signals
+        assert "screen_profile" not in match.contradictions
+
+
+def test_history_uses_the_best_decayed_match_not_an_old_conflicting_snapshot():
+    current, _ = make_obs(desktop_payload(), ua=UA_DESKTOP, discord_id=1, observed_at=NOW)
+    # Fresh observation has fewer matching signals but no conflict.
+    fresh_payload = desktop_payload(rendering={"canvas_hash": "", "webgl_hash": "", "canvas_available": False, "webgl_available": False})
+    fresh, _ = make_obs(
+        fresh_payload,
+        ua=UA_DESKTOP,
+        discord_id=2,
+        observed_at=NOW - dt.timedelta(hours=1),
+    )
+    # Old observation matches more raw signals but has a screen conflict and
+    # is heavily decayed by age.
+    old_conflicting, _ = make_obs(
+        desktop_payload(device={"pixel_ratio": 1}),
+        ua=UA_DESKTOP,
+        discord_id=2,
+        observed_at=NOW - dt.timedelta(days=89),
+    )
+    summary = evaluate_history(current, [old_conflicting, fresh], now=NOW)
+    match = next(m for m in summary.matches if m.related_account_id == 2)
+    assert match.conflicts is False
+    assert match.contradictions == []
+
+
 def test_missing_server_secret_fails_closed():
     parsed = parse_fingerprint_payload(desktop_payload(), user_agent=UA_DESKTOP, fingerprint_version="3")
     with pytest.raises(ValueError):

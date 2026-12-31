@@ -630,9 +630,8 @@ def evaluate_correlation(inp: CorrelationInput, config: AntiAltConfig | None = N
     # --------------------------------------------------------- category merge
     if inp.manipulation_flags:
         device_conf = min(device_conf, cfg.manipulation_confidence_cap)
-    if device_conflicts:
-        # Conflicts reduce confidence; they are not silently ignored.
-        device_conf = _clamp(device_conf * cfg.conflict_device_multiplier)
+    # Conflicts already reduce each device link confidence once above.
+    # Do not apply the same penalty again to the merged category value.
     if version_mismatch_only and device_conf < cfg.meaningful_category:
         device_conf = min(device_conf, cfg.version_mismatch_confidence)
     result.conflicts = device_conflicts
@@ -706,7 +705,10 @@ def evaluate_correlation(inp: CorrelationInput, config: AntiAltConfig | None = N
     elif (
         device_conflicts
         and has_relation
-        and (device_conf >= cfg.meaningful_category or correlation >= cfg.suspicious_threshold)
+        and (
+            correlation >= cfg.high_risk_threshold
+            or (inp.manipulation_flags and device_conf >= cfg.strong_device_min)
+        )
     ):
         decision = DECISION_MANUAL_REVIEW
         reasons.append("conflicting device evidence needs manual review")

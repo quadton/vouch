@@ -298,7 +298,7 @@ def public_review_explanation(review_reason: str, alt_decision: str = "") -> str
         )
     if "network intelligence" in reason:
         return "The connection type needs a manual check. A moderator will decide."
-    if "account correlation" in reason:
+    if "account correlation" in reason and "could not" in reason:
         return (
             "The account correlation check could not finish. "
             "A moderator will check this account before it is approved."
@@ -307,7 +307,7 @@ def public_review_explanation(review_reason: str, alt_decision: str = "") -> str
         return "Weak network or name evidence needs a moderator check."
     if "linked to an existing account" in reason:
         return "This account is linked to an existing account. A moderator will check it."
-    if "correlated account evidence" in reason:
+    if "correlated account evidence" in reason or "account correlation" in reason:
         return (
             "Some browser, device or account signals are similar to another account in this server. "
             "This is not proof of an alt account. A moderator will check it."
@@ -1079,6 +1079,9 @@ async def perform_check(
         rejection_code=rejection_code,
         enforced=enforced,
         security_status=security_status,
+        alt_decision=anti.decision,
+        alt_confidence=round(float(anti.correlation_confidence), 4),
+        alt_evidence=[record.to_dict() for record in anti.evidence],
     )
     card_dict = card.to_dict()
 

@@ -334,14 +334,17 @@ def evaluate_history(
                 entry["latest"] = observed_at
             if entry["first"] is None or observed_at < entry["first"]:
                 entry["first"] = observed_at
-        entry["best_confidence"] = max(entry["best_confidence"], effective)
-        if effective >= entry["best_similarity"]:
+        if effective >= entry["best_confidence"]:
+            entry["best_confidence"] = effective
             entry["best_similarity"] = similarity.confidence
             entry["sample"] = similarity
-        entry["matched"].update(similarity.matched_signals)
-        entry["common"].update(similarity.common_matches)
-        entry["contradictions"].update(similarity.contradictions)
-        entry["conflicts"] = entry["conflicts"] or similarity.conflicts
+            # Keep signal agreement and contradictions from the observation
+            # that drives the match confidence. Signals from another snapshot
+            # of the same account must not create a conflict for this match.
+            entry["matched"] = set(similarity.matched_signals)
+            entry["common"] = set(similarity.common_matches)
+            entry["contradictions"] = set(similarity.contradictions)
+            entry["conflicts"] = bool(similarity.conflicts)
         entry["privacy"] = entry["privacy"] or similarity.privacy_protected
         if age_days <= 1.0:
             entry["historical"] = False

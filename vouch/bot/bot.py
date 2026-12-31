@@ -277,6 +277,26 @@ def build_card_embed(card: dict) -> discord.Embed:
             lines.append(f"• `{link.get('discord_id')}` {link.get('relation')}{status_text}")
         embed.add_field(name="Linked accounts", value="\n".join(lines)[:1024], inline=False)
 
+    alt_evidence = [
+        e
+        for e in (card.get("alt_evidence") or [])
+        if isinstance(e, dict)
+        and (
+            float(e.get("confidence") or 0) > 0
+            or e.get("conflicts")
+            or e.get("evidence_type") in ("manipulation_or_inconsistency", "evidence_retrieval_failure")
+        )
+    ]
+    if alt_evidence:
+        lines = []
+        for evidence in alt_evidence[:6]:
+            reason = str(evidence.get("reason") or evidence.get("evidence_type") or "Correlation evidence")[:160]
+            confidence = int(round(float(evidence.get("confidence") or 0) * 100))
+            related = evidence.get("related_account_id")
+            suffix = f" ({confidence}%" + (f", account `{related}`" if related else "") + ")"
+            lines.append(f"• {reason}{suffix}")
+        embed.add_field(name="Correlation evidence", value="\n".join(lines)[:1024], inline=False)
+
     if card.get("rejection_code") == "prohibited_connection":
         embed.description = "Confirmed unsupported network connection. Rejected immediately."
     elif card.get("rejection_code") == "account_age":
@@ -303,6 +323,7 @@ ALT_ALERT_SIGNAL_KEYS = frozenset(
 )
 ALT_ALERT_REASON_MARKERS = (
     "account evidence",
+    "account correlation",
     "linked to an existing account",
     "weak network or name evidence",
 )
@@ -661,6 +682,12 @@ class VouchBot(commands.Bot):
                 if channel is not None and isinstance(channel, discord.TextChannel) and row.get("card"):
                     card = dict(row["card"])
                     card["status"] = row["status"]
+                    if not card.get("alt_evidence"):
+                        card["alt_evidence"] = list(row.get("alt_evidence") or [])
+                    if not card.get("alt_decision"):
+                        card["alt_decision"] = str(row.get("alt_decision") or "")
+                    if not card.get("alt_confidence"):
+                        card["alt_confidence"] = float(row.get("alt_confidence") or 0.0)
                     content = None
                     allowed_mentions = discord.AllowedMentions.none()
                     if card_is_alt_alert(card, str(row["status"])) and guild is not None:
@@ -2236,6 +2263,8 @@ async def vouch_profile_inspect(interaction: discord.Interaction, member: discor
         await _error(interaction, "No verification record exists for this member in this server.")
         return
     card = ProfileCard.from_dict(row.get("card") or {}).to_dict()
+    if not card.get("alt_evidence"):
+        card["alt_evidence"] = list(row.get("alt_evidence") or [])
     status = row.get("status") or "unknown"
     exempt = await bot.repo.is_exempt(guild.id, member.id) if hasattr(bot.repo, "is_exempt") else False
     flags = (
@@ -2267,6 +2296,23 @@ async def vouch_profile_inspect(interaction: discord.Interaction, member: discor
         embed.add_field(name="Signals", value="\n".join(lines)[:1024], inline=False)
     else:
         embed.add_field(name="Signals", value="None", inline=False)
+    alt_evidence = [
+        e
+        for e in (card.get("alt_evidence") or [])
+        if isinstance(e, dict)
+        and (
+            float(e.get("confidence") or 0) > 0
+            or e.get("conflicts")
+            or e.get("evidence_type") in ("manipulation_or_inconsistency", "evidence_retrieval_failure")
+        )
+    ]
+    if alt_evidence:
+        lines = []
+        for evidence in alt_evidence[:6]:
+            reason = str(evidence.get("reason") or evidence.get("evidence_type") or "Correlation evidence")[:160]
+            confidence = int(round(float(evidence.get("confidence") or 0) * 100))
+            lines.append(f"• {reason} ({confidence}%)")
+        embed.add_field(name="Correlation evidence", value="\n".join(lines)[:1024], inline=False)
     if row.get("decision_note"):
         embed.add_field(name="Decision note", value=str(row["decision_note"])[:1024], inline=False)
     if flags:

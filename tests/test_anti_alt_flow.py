@@ -252,9 +252,9 @@ async def test_v3_clean_same_device_different_ip_is_approved_not_reviewed():
     assert data["verdict"] == "pass"
     assert data["retryable"] is False
     # A clean score is approved even when the engine records correlation-only
-    # device evidence. The evidence is still stored for moderators and audit,
-    # and the card is not shown as 100% clean because correlation exists.
-    assert 0 < data["clean_pct"] < 100
+    # device evidence. The evidence is stored separately and does not reduce
+    # the clean score percentage.
+    assert data["clean_pct"] == 100
     assert data["checks"] == []
     assert data["review_reason"] == ""
     row = await repo.get_verification(data["verification_id"])
@@ -499,7 +499,7 @@ async def test_v3_clean_shared_ipv6_subnet_is_approved_not_blocked():
     data = run_structured_check(client, csrf, "2001:db8:abcd:1::20", desktop_payload(), ua=UA_DESKTOP).json()
     assert data["status"] == "approved"
     assert data["verdict"] == "pass"
-    assert 0 < data["clean_pct"] < 100
+    assert data["clean_pct"] == 100
     row = await repo.get_verification(data["verification_id"])
     assert row["clean_pct"] == data["clean_pct"]
     assert row["card"]["clean_pct"] == data["clean_pct"]

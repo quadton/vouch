@@ -179,11 +179,11 @@ def test_repeated_network_overlap_is_temporal_supporting_evidence_only():
     assert repeated.requires_block is False
 
 
-def test_conflicting_device_evidence_goes_to_manual_review():
+def test_strong_conflicting_device_evidence_goes_to_manual_review():
     result = evaluate(
         device_links=[
             device(
-                0.60,
+                0.85,
                 conflicts=True,
                 contradictions=["device_class", "screen_profile"],
             )
@@ -192,22 +192,44 @@ def test_conflicting_device_evidence_goes_to_manual_review():
     assert result.conflicts is True
     assert result.decision == DECISION_MANUAL_REVIEW
     assert result.requires_block is False
+    assert result.correlation_confidence >= CFG.high_risk_threshold
+    ev = next(e for e in result.evidence if e.evidence_type == "device_signal_similarity")
+    # The conflict multiplier is applied once, not twice.
+    assert abs(ev.confidence - 0.85 * CFG.conflict_device_multiplier) < 1e-6
     assert any(e.evidence_type == "conflicting_device_signals" and e.conflicts for e in result.evidence)
     assert any(e.evidence_type == "conflicting_device_signals" for e in result.evidence)
 
 
-def test_weak_conflicting_device_noise_does_not_force_manual_review():
+def test_moderate_or_weak_conflicting_device_noise_does_not_force_manual_review():
+    for confidence, contradiction in ((0.20, "platform"), (0.60, "screen_profile")):
+        result = evaluate(
+            device_links=[
+                device(
+                    confidence,
+                    conflicts=True,
+                    contradictions=[contradiction],
+                )
+            ]
+        )
+        assert result.conflicts is True
+        assert result.decision != DECISION_MANUAL_REVIEW
+        assert result.requires_block is False
+
+
+def test_strong_conflicting_device_with_manipulation_stays_manual_review():
     result = evaluate(
         device_links=[
             device(
-                0.20,
+                0.95,
                 conflicts=True,
-                contradictions=["platform"],
+                contradictions=["device_class", "screen_profile"],
             )
-        ]
+        ],
+        manipulation_flags={"webdriver", "ua_mismatch"},
     )
     assert result.conflicts is True
-    assert result.decision != DECISION_MANUAL_REVIEW
+    assert result.manipulated is True
+    assert result.decision == DECISION_MANUAL_REVIEW
     assert result.requires_block is False
 
 

@@ -46,29 +46,27 @@ def effective_clean_pct(
     alt_decision: str = "",
     alt_confidence: Any = 0.0,
 ) -> int:
-    """Return the clean percentage that matches the final outcome.
+    """Return the clean percentage that matches the score outcome.
 
-    The score percentage is the base. A blocked or banned account is never
-    shown as clean. Review or approval with real account-correlation evidence
-    is capped by that evidence, so a clean score is not shown as 100% clean.
-    A review with no correlation confidence keeps its real score; it must not
-    get an invented 50% value.
+    The clean percentage is the risk score only: 100 minus the fired points.
+    Account-correlation confidence is a separate value and never changes the
+    clean percentage. A blocked or banned account is never shown as clean.
     """
     try:
         pct = max(0, min(100, int(clean_pct)))
     except (TypeError, ValueError):
         pct = 100
     try:
-        confidence = max(0.0, min(1.0, float(alt_confidence or 0.0)))
+        points_value = max(0, min(100, int(points or 0)))
     except (TypeError, ValueError):
-        confidence = 0.0
-    decision = str(alt_decision or "").upper()
+        points_value = None
     normalized_status = str(status or "").lower()
     if normalized_status in (STATUS_BLOCKED, STATUS_BANNED, "block"):
         return 0
-    if normalized_status in (STATUS_REVIEW, STATUS_APPROVED) and decision in ALT_REVIEW_DECISIONS and confidence > 0:
-        risk_cap = 100 - int(round(confidence * 100))
-        return min(pct, risk_cap)
+    # Recompute from points so old rows stored with the removed correlation
+    # cap also show the real score.
+    if points_value is not None and normalized_status in (STATUS_APPROVED, STATUS_REVIEW, "pass", ""):
+        return max(0, 100 - points_value)
     return pct
 
 
@@ -106,6 +104,9 @@ class ProfileCard:
     rejection_code: str = ""
     enforced: bool = False
     security_status: str = "pending"  # clean | review | blocked | restricted | verified
+    alt_decision: str = ""
+    alt_confidence: float = 0.0
+    alt_evidence: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -130,6 +131,9 @@ class ProfileCard:
             "rejection_code": self.rejection_code,
             "enforced": self.enforced,
             "security_status": self.security_status,
+            "alt_decision": self.alt_decision,
+            "alt_confidence": round(float(self.alt_confidence), 4),
+            "alt_evidence": list(self.alt_evidence),
         }
 
     @classmethod
